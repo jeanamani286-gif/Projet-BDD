@@ -182,6 +182,33 @@ foreach ($droits as $ligne) {
 }
 verifier('role_admin ne peut pas supprimer mouvements_stock', !$peutSupprimerHistorique);
 
+// Suivi de commande : expédition, livraison, puis statut inconnu
+appeler($pdo, 'CALL passerCommande(?, ?, ?, @suivi)', [
+    $idClient, 'Rue du test 2', json_encode([['id_produit' => $idProduit, 'quantite' => 1]]),
+]);
+$idSuivi = (int) valeur($pdo, 'SELECT @suivi');
+
+appeler($pdo, 'CALL enregistrerLivraison(?, ?, ?, ?)', [$idSuivi, 'La Poste', 'TESTSUIVI1', 'expediee']);
+verifier('enregistrerLivraison passe la commande en « expediee »',
+    valeur($pdo, "SELECT statut FROM commandes WHERE id_commande = $idSuivi") === 'expediee');
+
+appeler($pdo, 'CALL enregistrerLivraison(?, ?, ?, ?)', [$idSuivi, 'La Poste', 'TESTSUIVI1', 'livree']);
+verifier('enregistrerLivraison passe la commande en « livree » et renseigne la date',
+    valeur($pdo, "SELECT statut FROM commandes WHERE id_commande = $idSuivi") === 'livree'
+    && valeur($pdo, "SELECT date_livraison IS NOT NULL FROM livraisons WHERE id_commande = $idSuivi") == 1);
+
+verifier('enregistrerLivraison refuse un statut inconnu',
+    echoue(fn () => appeler($pdo, 'CALL enregistrerLivraison(?, ?, ?, ?)', [$idSuivi, null, null, 'n_importe'])));
+
+$liste = $pdo->prepare('CALL mesCommandes(?)');
+$liste->execute([$idClient]);
+$commandesClient = $liste->fetchAll();
+$liste->closeCursor();
+verifier('mesCommandes renvoie les commandes du client avec leur livraison',
+    count($commandesClient) >= 2
+    && in_array($idSuivi, array_column($commandesClient, 'id_commande'), true)
+    && in_array('livree', array_column($commandesClient, 'statut_livraison'), true));
+
 // Export CSV : dépend de secure_file_priv
 $dossier = valeur($pdo, "SELECT @@secure_file_priv");
 if ($dossier === null || $dossier === '') {
