@@ -7,7 +7,6 @@ session_start();
 
 // L'identifiant vient de la session, jamais du formulaire
 $idUtilisateur = $_SESSION['id_utilisateur'] ?? null;
-
 $message = null;
 $erreur = null;
 
@@ -15,17 +14,15 @@ $pdo = connexion();
 
 if ($idUtilisateur === null) {
     $erreur = 'Vous devez être connecté pour passer une commande.';
-}
-
-if ($erreur === null && $_SERVER['REQUEST_METHOD'] === 'POST') {
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $adresse = trim($_POST['adresse_livraison'] ?? '');
 
-    // On garde les lignes où la quantité est un entier strictement positif
+    // On garde seulement les lignes avec une quantité positive
     $lignes = [];
     foreach ($_POST['quantite'] ?? [] as $idProduit => $quantite) {
         $idProduit = filter_var($idProduit, FILTER_VALIDATE_INT);
         $quantite = filter_var($quantite, FILTER_VALIDATE_INT);
-        if ($idProduit && $quantite && $quantite > 0) {
+        if ($idProduit && $quantite > 0) {
             $lignes[] = ['id_produit' => $idProduit, 'quantite' => $quantite];
         }
     }
@@ -36,26 +33,21 @@ if ($erreur === null && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $erreur = 'Choisissez au moins un livre.';
     } else {
         try {
-            $stmt = $pdo->prepare('CALL passerCommande(?, ?, ?, @id_commande)');
-            $stmt->execute([$idUtilisateur, $adresse, json_encode($lignes)]);
-
-            // Un CALL peut renvoyer plusieurs résultats : il faut les parcourir
-            // pour que les erreurs de la procédure remontent jusqu'ici
-            do {
-                $stmt->fetchAll();
-            } while ($stmt->nextRowset());
-            $stmt->closeCursor();
-
-            $idCommande = $pdo->query('SELECT @id_commande AS id')->fetchColumn();
-            $message = 'Commande n° ' . (int) $idCommande . ' enregistrée.';
+            appeler($pdo, 'CALL passerCommande(?, ?, ?, @id_commande)', [
+                $idUtilisateur,
+                $adresse,
+                json_encode($lignes),
+            ]);
+            $idCommande = (int) $pdo->query('SELECT @id_commande')->fetchColumn();
+            $message = "Commande n° $idCommande enregistrée.";
         } catch (PDOException $e) {
-            // Le message vient du SIGNAL de la procédure (stock, produit, etc.)
-            $erreur = $e->errorInfo[2] ?? 'La commande n\'a pas pu être enregistrée.';
+            // Le message vient de la procédure (stock insuffisant, livre inactif...)
+            $erreur = messageErreur($e, 'La commande n\'a pas pu être enregistrée.');
         }
     }
 }
 
-// Liste des livres disponibles (la vue ne montre que les livres actifs)
+// Les livres disponibles (la vue ne montre que les livres actifs)
 $produits = [];
 if ($idUtilisateur !== null) {
     $produits = $pdo->query('SELECT id_produit, titre, auteur, prix, stock FROM v_catalogue ORDER BY titre')->fetchAll();

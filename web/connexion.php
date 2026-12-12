@@ -5,13 +5,13 @@ require __DIR__ . '/db.php';
 
 session_start();
 
-$erreur = null;
-
-// Déjà connecté : on renvoie vers le catalogue
+// Déjà connecté : direction le catalogue
 if (isset($_SESSION['id_utilisateur'])) {
     header('Location: catalogue.php');
     exit;
 }
+
+$erreur = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = trim($_POST['email'] ?? '');
@@ -21,18 +21,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $erreur = 'Email ou mot de passe incorrect.';
     } else {
         $pdo = connexion();
+        $lignes = appeler($pdo, 'CALL verifierConnexion(?)', [$email]);
+        $compte = $lignes[0] ?? null;
 
-        $stmt = $pdo->prepare('CALL verifierConnexion(?)');
-        $stmt->execute([$email]);
-        $compte = $stmt->fetch();
-        $stmt->closeCursor();
-
-        // Même message dans tous les cas d'échec, pour ne pas dire si l'email existe
-        if (
-            $compte
-            && (int) $compte['actif'] === 1
-            && password_verify($motDePasse, $compte['mot_de_passe'])
-        ) {
+        // Le même message dans tous les cas d'échec : on ne dit pas si l'email existe
+        if ($compte && (int) $compte['actif'] === 1 && password_verify($motDePasse, $compte['mot_de_passe'])) {
             session_regenerate_id(true);
             $_SESSION['id_utilisateur'] = (int) $compte['id_utilisateur'];
             $_SESSION['role'] = $compte['role'];
@@ -58,14 +51,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <form method="post" action="connexion.php">
-        <label>
-            Email :
-            <input type="email" name="email" required>
-        </label>
-        <label>
-            Mot de passe :
-            <input type="password" name="mot_de_passe" required>
-        </label>
+        <label>Email : <input type="email" name="email" required></label>
+        <label>Mot de passe : <input type="password" name="mot_de_passe" required></label>
         <button type="submit">Se connecter</button>
     </form>
 </body>

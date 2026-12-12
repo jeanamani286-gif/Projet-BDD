@@ -4,20 +4,11 @@ declare(strict_types=1);
 require __DIR__ . '/db.php';
 
 session_start();
+exigerConnexion();
 
-// Il faut être connecté pour voir ses commandes
-if (!isset($_SESSION['id_utilisateur'])) {
-    header('Location: connexion.php');
-    exit;
-}
-
+// Seules les commandes de la personne connectée sont renvoyées
 $pdo = connexion();
-
-// Seules les commandes de l'utilisateur connecté sont renvoyées
-$stmt = $pdo->prepare('CALL mesCommandes(?)');
-$stmt->execute([$_SESSION['id_utilisateur']]);
-$commandes = $stmt->fetchAll();
-$stmt->closeCursor();
+$commandes = appeler($pdo, 'CALL mesCommandes(?)', [$_SESSION['id_utilisateur']]);
 ?>
 <!DOCTYPE html>
 <html lang="fr">
@@ -33,13 +24,8 @@ $stmt->closeCursor();
     <?php else: ?>
         <table>
             <tr>
-                <th>N°</th>
-                <th>Date</th>
-                <th>Montant</th>
-                <th>Statut</th>
-                <th>Livraison</th>
-                <th>Transporteur</th>
-                <th>Numéro de suivi</th>
+                <th>N°</th><th>Date</th><th>Montant</th><th>Statut</th>
+                <th>Livraison</th><th>Transporteur</th><th>Numéro de suivi</th>
             </tr>
             <?php foreach ($commandes as $c): ?>
                 <tr>

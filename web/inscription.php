@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 require __DIR__ . '/db.php';
 
-session_start();
-
 $message = null;
 $erreur = null;
 
@@ -16,6 +14,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $telephone = trim($_POST['telephone'] ?? '');
     $adresse = trim($_POST['adresse'] ?? '');
 
+    // Vérifications avant d'envoyer quoi que ce soit à la base
     if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
         $erreur = 'Adresse email invalide.';
     } elseif (mb_strlen($motDePasse) < 8) {
@@ -29,16 +28,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Le mot de passe n'est jamais stocké en clair
             $hash = password_hash($motDePasse, PASSWORD_DEFAULT);
 
-            $stmt = $pdo->prepare('CALL creerCompte(?, ?, ?, ?, ?, ?, @id_utilisateur)');
-            $stmt->execute([$nom, $prenom, $email, $hash, $telephone ?: null, $adresse ?: null]);
-            do {
-                $stmt->fetchAll();
-            } while ($stmt->nextRowset());
-            $stmt->closeCursor();
-
+            appeler($pdo, 'CALL creerCompte(?, ?, ?, ?, ?, ?, @id_utilisateur)', [
+                $nom,
+                $prenom,
+                $email,
+                $hash,
+                $telephone !== '' ? $telephone : null,
+                $adresse !== '' ? $adresse : null,
+            ]);
             $message = 'Compte créé. Vous pouvez maintenant vous connecter.';
         } catch (PDOException $e) {
-            $erreur = $e->errorInfo[2] ?? 'Le compte n\'a pas pu être créé.';
+            $erreur = messageErreur($e, 'Le compte n\'a pas pu être créé.');
         }
     }
 }

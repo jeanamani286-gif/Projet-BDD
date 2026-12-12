@@ -4,18 +4,12 @@ declare(strict_types=1);
 require __DIR__ . '/db.php';
 
 session_start();
-
-// Seuls les administrateurs peuvent gérer les livraisons
-if (!isset($_SESSION['id_utilisateur']) || ($_SESSION['role'] ?? '') !== 'admin') {
-    http_response_code(403);
-    exit('Accès réservé aux administrateurs. <a href="connexion.php">Se connecter</a>');
-}
+exigerAdmin();
 
 $message = null;
 $erreur = null;
 
 $pdo = connexion('admin');
-
 $statutsLivraison = ['en_preparation', 'expediee', 'en_transit', 'livree'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -24,32 +18,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $numeroSuivi = trim($_POST['numero_suivi'] ?? '');
     $statut = $_POST['statut'] ?? '';
 
-    if ($idCommande === false || $idCommande === null) {
+    if (!$idCommande) {
         $erreur = 'Choisissez une commande.';
     } elseif (!in_array($statut, $statutsLivraison, true)) {
         $erreur = 'Statut de livraison inconnu.';
     } else {
         try {
-            $stmt = $pdo->prepare('CALL enregistrerLivraison(?, ?, ?, ?)');
-            $stmt->execute([
+            appeler($pdo, 'CALL enregistrerLivraison(?, ?, ?, ?)', [
                 $idCommande,
                 $transporteur !== '' ? $transporteur : null,
                 $numeroSuivi !== '' ? $numeroSuivi : null,
                 $statut,
             ]);
-            do {
-                $stmt->fetchAll();
-            } while ($stmt->nextRowset());
-            $stmt->closeCursor();
-
-            $message = 'Livraison de la commande n° ' . $idCommande . ' mise à jour.';
+            $message = "Livraison de la commande n° $idCommande mise à jour.";
         } catch (PDOException $e) {
-            $erreur = $e->errorInfo[2] ?? 'La livraison n\'a pas pu être mise à jour.';
+            $erreur = messageErreur($e, 'La livraison n\'a pas pu être mise à jour.');
         }
     }
 }
 
-// Commandes à traiter : pas annulées, pas encore livrées
+// Commandes à traiter : ni annulées, ni livrées
 $commandes = $pdo->query(
     "SELECT c.id_commande, c.date_commande, c.statut, c.adresse_livraison,
             l.statut AS statut_livraison, l.transporteur, l.numero_suivi
@@ -81,13 +69,8 @@ $commandes = $pdo->query(
     <?php else: ?>
         <table>
             <tr>
-                <th>N°</th>
-                <th>Date</th>
-                <th>Adresse</th>
-                <th>Statut commande</th>
-                <th>Livraison</th>
-                <th>Transporteur</th>
-                <th>Numéro de suivi</th>
+                <th>N°</th><th>Date</th><th>Adresse</th><th>Statut commande</th>
+                <th>Livraison</th><th>Transporteur</th><th>Numéro de suivi</th>
             </tr>
             <?php foreach ($commandes as $c): ?>
                 <tr>

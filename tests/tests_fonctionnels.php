@@ -209,6 +209,13 @@ verifier('mesCommandes renvoie les commandes du client avec leur livraison',
     && in_array($idSuivi, array_column($commandesClient, 'id_commande'), true)
     && in_array('livree', array_column($commandesClient, 'statut_livraison'), true));
 
+// Droits : les tests utilisent root, donc on vérifie directement que le client
+// peut exécuter passerCommande (un DROP PROCEDURE supprime ce droit)
+verifier('role_client peut exécuter passerCommande',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM mysql.procs_priv
+                        WHERE Db = 'gestion_commandes' AND Routine_name = 'passercommande'
+                          AND User = 'role_client'") === 1);
+
 // Export CSV : dépend de secure_file_priv
 $dossier = valeur($pdo, "SELECT @@secure_file_priv");
 if ($dossier === null || $dossier === '') {

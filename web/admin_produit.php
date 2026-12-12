@@ -4,21 +4,16 @@ declare(strict_types=1);
 require __DIR__ . '/db.php';
 
 session_start();
-
-// Seuls les administrateurs peuvent ajouter un produit
-if (!isset($_SESSION['id_utilisateur']) || ($_SESSION['role'] ?? '') !== 'admin') {
-    http_response_code(403);
-    exit('Accès réservé aux administrateurs. <a href="connexion.php">Se connecter</a>');
-}
+exigerAdmin();
 
 $message = null;
 $erreur = null;
 
 $pdo = connexion('admin');
-
 $categories = $pdo->query('SELECT id_categorie, nom FROM categories ORDER BY nom')->fetchAll();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Lecture des champs du formulaire
     $idCategorie = filter_var($_POST['id_categorie'] ?? null, FILTER_VALIDATE_INT);
     $isbn = trim($_POST['isbn'] ?? '');
     $titre = trim($_POST['titre'] ?? '');
@@ -29,7 +24,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $prix = str_replace(',', '.', trim($_POST['prix'] ?? ''));
     $stock = filter_var($_POST['stock'] ?? null, FILTER_VALIDATE_INT);
 
-    if ($idCategorie === false || $idCategorie === null) {
+    // Vérifications de base avant d'appeler la procédure
+    if (!$idCategorie) {
         $erreur = 'Choisissez une catégorie.';
     } elseif (!preg_match('/^\d{13}$/', $isbn)) {
         $erreur = 'L\'ISBN doit contenir 13 chiffres.';
@@ -37,12 +33,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $erreur = 'Le titre et l\'auteur sont obligatoires.';
     } elseif (!is_numeric($prix) || (float) $prix <= 0) {
         $erreur = 'Le prix doit être un nombre positif.';
-    } elseif ($stock === false || $stock === null || $stock < 0) {
+    } elseif ($stock === false || $stock < 0) {
         $erreur = 'Le stock doit être un entier positif ou nul.';
     } else {
         try {
-            $stmt = $pdo->prepare('CALL ajouterProduit(?, ?, ?, ?, ?, ?, ?, ?, ?, @id_produit)');
-            $stmt->execute([
+            appeler($pdo, 'CALL ajouterProduit(?, ?, ?, ?, ?, ?, ?, ?, ?, @id_produit)', [
                 $idCategorie,
                 $isbn,
                 $titre,
@@ -53,18 +48,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stock,
                 $image !== '' ? $image : null,
             ]);
-            do {
-                $stmt->fetchAll();
-            } while ($stmt->nextRowset());
-            $stmt->closeCursor();
-
             $idProduit = (int) $pdo->query('SELECT @id_produit')->fetchColumn();
-            $message = 'Produit n° ' . $idProduit . ' ajouté.';
+            $message = "Produit n° $idProduit ajouté.";
         } catch (PDOException $e) {
-            // Le message vient de la procédure (catégorie, prix, stock) ou de MySQL (ISBN déjà présent)
+            // Erreur 1062 : l'ISBN existe déjà (contrainte UNIQUE)
             $erreur = $e->errorInfo[1] === 1062
                 ? 'Un produit avec cet ISBN existe déjà.'
-                : ($e->errorInfo[2] ?? 'Le produit n\'a pas pu être ajouté.');
+                : messageErreur($e, 'Le produit n\'a pas pu être ajouté.');
         }
     }
 }
