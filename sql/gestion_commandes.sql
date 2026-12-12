@@ -335,3 +335,190 @@ BEGIN
 END$$
 
 DELIMITER ;
+
+-- Curseur : liste les produits actifs d'une catégorie, ligne par ligne
+DELIMITER $$
+
+CREATE PROCEDURE afficherProduitsCategorie(IN p_id_categorie INT UNSIGNED)
+BEGIN
+    DECLARE v_fin        INT DEFAULT 0;
+    DECLARE v_rang       INT DEFAULT 0;
+    DECLARE v_id_produit INT UNSIGNED;
+    DECLARE v_titre      VARCHAR(255);
+    DECLARE v_auteur     VARCHAR(150);
+    DECLARE v_prix       DECIMAL(10,2);
+    DECLARE v_stock      INT;
+
+    DECLARE cur_produits CURSOR FOR
+        SELECT id_produit, titre, auteur, prix, stock
+          FROM produits
+         WHERE id_categorie = p_id_categorie
+           AND actif = 1
+         ORDER BY titre;
+
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_fin = 1;
+
+    IF NOT EXISTS (SELECT 1 FROM categories WHERE id_categorie = p_id_categorie) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Catégorie inconnue';
+    END IF;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_affichage;
+    CREATE TEMPORARY TABLE tmp_affichage (
+        rang       INT,
+        id_produit INT UNSIGNED,
+        libelle    VARCHAR(500),
+        stock      INT
+    );
+
+    OPEN cur_produits;
+
+    boucle: LOOP
+        FETCH cur_produits INTO v_id_produit, v_titre, v_auteur, v_prix, v_stock;
+
+        IF v_fin = 1 THEN
+            LEAVE boucle;
+        END IF;
+
+        SET v_rang = v_rang + 1;
+
+        INSERT INTO tmp_affichage (rang, id_produit, libelle, stock)
+        VALUES (v_rang, v_id_produit,
+                CONCAT(v_titre, ' - ', v_auteur, ' (', FORMAT(v_prix, 2), ' €)'),
+                v_stock);
+    END LOOP boucle;
+
+    CLOSE cur_produits;
+
+    SELECT rang, id_produit, libelle, stock
+      FROM tmp_affichage
+     ORDER BY rang;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_affichage;
+END$$
+
+DELIMITER ;
+
+-- Rôles et droits (MySQL 8+)
+-- Les rôles et les comptes sont créés au niveau du serveur,
+-- donc on les supprime d'abord pour pouvoir relancer le script.
+DROP USER IF EXISTS 'admin_shop'@'localhost';
+DROP USER IF EXISTS 'client_shop'@'localhost';
+DROP ROLE IF EXISTS role_admin, role_client;
+
+CREATE ROLE role_admin, role_client;
+
+-- Admin : gère le catalogue, les commandes et le stock
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.categories TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.utilisateurs TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.produits TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.commandes TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.details_commandes TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.paiements TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.livraisons TO role_admin;
+
+-- L'admin ne doit pas effacer l'historique du stock : pas de DELETE
+GRANT SELECT, INSERT, UPDATE ON gestion_commandes.mouvements_stock TO role_admin;
+
+GRANT EXECUTE ON gestion_commandes.* TO role_admin;
+
+-- Client : lit le catalogue et utilise les procédures de commande
+GRANT SELECT ON gestion_commandes.categories TO role_client;
+GRANT SELECT ON gestion_commandes.produits TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.passerCommande TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.afficherProduitsCategorie TO role_client;
+GRANT EXECUTE ON FUNCTION gestion_commandes.totalCommande TO role_client;
+
+-- Comptes de connexion (changer les mots de passe avant utilisation)
+CREATE USER 'admin_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_ADMIN';
+CREATE USER 'client_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_CLIENT';
+
+GRANT role_admin TO 'admin_shop'@'localhost';
+GRANT role_client TO 'client_shop'@'localhost';
+SET DEFAULT ROLE ALL TO 'admin_shop'@'localhost', 'client_shop'@'localhost';
+
+-- Sécurité : vues pour cacher les informations sensibles
+
+-- Catalogue visible par les clients : seulement les livres actifs
+CREATE OR REPLACE VIEW v_catalogue AS
+SELECT p.id_produit, p.isbn, p.titre, p.auteur, p.editeur,
+       p.prix, p.stock, p.image, c.nom AS categorie
+  FROM produits p
+  JOIN categories c ON c.id_categorie = p.id_categorie
+ WHERE p.actif = 1;
+
+-- Liste des utilisateurs sans le mot de passe, l'email, le téléphone ni l'adresse
+CREATE OR REPLACE VIEW v_utilisateurs_public AS
+SELECT id_utilisateur, nom, prenom, role, actif, date_inscription
+  FROM utilisateurs;
+
+-- Le client passe par la vue catalogue au lieu de la table produits
+REVOKE SELECT ON gestion_commandes.produits FROM role_client;
+GRANT SELECT ON gestion_commandes.v_catalogue TO role_client;
+
+-- Export CSV des lignes de commandes sur une période
+-- Le fichier est écrit sur le serveur MySQL, dans un dossier autorisé
+-- par secure_file_priv.
+DELIMITER $$
+
+CREATE PROCEDURE exporterDetailsCommandes(
+    IN p_date_debut DATETIME,
+    IN p_date_fin   DATETIME,
+    IN p_chemin     VARCHAR(255)
+)
+BEGIN
+    IF p_date_debut > p_date_fin THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'La date de début est après la date de fin';
+    END IF;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_export_csv;
+    CREATE TEMPORARY TABLE tmp_export_csv (
+        id_ligne      INT AUTO_INCREMENT PRIMARY KEY,
+        id_commande   VARCHAR(20),
+        id_produit    VARCHAR(20),
+        titre         VARCHAR(255),
+        quantite      VARCHAR(20),
+        prix_unitaire VARCHAR(20),
+        sous_total    VARCHAR(20)
+    );
+
+    -- Ligne d'en-tête du CSV
+    INSERT INTO tmp_export_csv (id_commande, id_produit, titre, quantite, prix_unitaire, sous_total)
+    VALUES ('id_commande', 'id_produit', 'titre', 'quantite', 'prix_unitaire', 'sous_total');
+
+    INSERT INTO tmp_export_csv (id_commande, id_produit, titre, quantite, prix_unitaire, sous_total)
+    SELECT CAST(d.id_commande AS CHAR),
+           CAST(d.id_produit AS CHAR),
+           p.titre,
+           CAST(d.quantite AS CHAR),
+           CAST(d.prix_unitaire AS CHAR),
+           CAST(d.quantite * d.prix_unitaire AS CHAR)
+      FROM details_commandes d
+      JOIN commandes c ON c.id_commande = d.id_commande
+      JOIN produits p ON p.id_produit = d.id_produit
+     WHERE c.date_commande BETWEEN p_date_debut AND p_date_fin
+     ORDER BY d.id_commande, d.id_produit;
+
+    -- INTO OUTFILE n'accepte pas une variable : on construit la requête
+    -- et on met le chemin entre guillemets avec QUOTE()
+    SET @sql_export = CONCAT(
+        'SELECT id_commande, id_produit, titre, quantite, prix_unitaire, sous_total ',
+        'FROM tmp_export_csv ORDER BY id_ligne ',
+        'INTO OUTFILE ', QUOTE(p_chemin),
+        ' FIELDS TERMINATED BY '','' ENCLOSED BY ''"'' LINES TERMINATED BY ''\\n'''
+    );
+
+    PREPARE stmt_export FROM @sql_export;
+    EXECUTE stmt_export;
+    DEALLOCATE PREPARE stmt_export;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_export_csv;
+END$$
+
+DELIMITER ;
+
+-- Compte utilisé par le script de sauvegarde (lecture seule)
+DROP USER IF EXISTS 'backup_shop'@'localhost';
+CREATE USER 'backup_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_BACKUP';
+GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES ON gestion_commandes.* TO 'backup_shop'@'localhost';
