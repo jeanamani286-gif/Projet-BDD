@@ -1,8 +1,16 @@
+-- Base de données du projet gestion_commandes (MySQL 8+)
+--
+-- Attention : ce script supprime la base gestion_commandes et les comptes
+-- MySQL qu'il crée, puis les recrée. Ne pas le lancer sur une base
+-- qui contient des données à garder.
+-- Les mots de passe des comptes (CHANGE_MOI_...) sont provisoires :
+-- il faut les changer avant d'utiliser l'application.
+
 DROP DATABASE IF EXISTS gestion_commandes;
 CREATE DATABASE gestion_commandes CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE gestion_commandes;
 
--- Tables
+-- 1. Tables
 
 CREATE TABLE categories (
     id_categorie INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -61,7 +69,7 @@ CREATE TABLE commandes (
         ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE = InnoDB;
 
--- Table de liaison entre commandes et produits
+-- Lignes d'une commande (lien entre commandes et produits)
 CREATE TABLE details_commandes (
     id_detail     INT UNSIGNED NOT NULL AUTO_INCREMENT,
     id_commande   INT UNSIGNED NOT NULL,
@@ -122,10 +130,11 @@ CREATE TABLE livraisons (
         ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE = InnoDB;
 
--- Procédures et fonctions
+-- 2. Fonctions et procédures
 
 DELIMITER $$
 
+-- Montant total d'une commande
 CREATE FUNCTION totalCommande(p_id_commande INT UNSIGNED)
 RETURNS DECIMAL(10,2)
 READS SQL DATA
@@ -140,6 +149,7 @@ BEGIN
     RETURN v_total;
 END$$
 
+-- Ajoute un livre au catalogue
 CREATE PROCEDURE ajouterProduit(
     IN  p_id_categorie INT UNSIGNED,
     IN  p_isbn         VARCHAR(13),
@@ -192,6 +202,8 @@ BEGIN
     COMMIT;
 END$$
 
+-- Crée une commande avec ses lignes.
+-- p_lignes est un JSON du type : '[{"id_produit": 1, "quantite": 2}]'
 CREATE PROCEDURE passerCommande(
     IN  p_id_utilisateur    INT UNSIGNED,
     IN  p_adresse_livraison VARCHAR(255),
@@ -199,7 +211,7 @@ CREATE PROCEDURE passerCommande(
     OUT p_id_commande       INT UNSIGNED
 )
 BEGIN
-    DECLARE v_actif     TINYINT DEFAULT NULL;
+    DECLARE v_actif      TINYINT DEFAULT NULL;
     DECLARE v_nb_erreurs INT DEFAULT 0;
 
     -- En cas d'erreur, on annule tout
@@ -269,7 +281,7 @@ BEGIN
     SET p_id_commande = LAST_INSERT_ID();
 
     -- On recopie le prix dans la table temporaire.
-    -- L'insertion ci-dessous ne doit pas lire produits : le déclencheur
+    -- L'insertion suivante ne doit pas lire produits : le déclencheur
     -- modifie produits pendant l'insertion (erreur 1442 sinon).
     UPDATE tmp_lignes t
       JOIN produits p ON p.id_produit = t.id_produit
@@ -288,63 +300,7 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS tmp_lignes;
 END$$
 
-DELIMITER ;
-
--- Déclencheurs
-
-DELIMITER $$
-
--- Quand une ligne de commande est ajoutée, on retire la quantité du stock
--- et on garde une trace dans mouvements_stock
-CREATE TRIGGER trg_details_stock_apres_insert
-AFTER INSERT ON details_commandes
-FOR EACH ROW
-BEGIN
-    DECLARE v_ancien_stock INT;
-
-    SELECT stock INTO v_ancien_stock
-      FROM produits
-     WHERE id_produit = NEW.id_produit;
-
-    UPDATE produits
-       SET stock = stock - NEW.quantite
-     WHERE id_produit = NEW.id_produit;
-
-    INSERT INTO mouvements_stock (id_produit, ancien_stock, nouveau_stock, motif)
-    VALUES (NEW.id_produit, v_ancien_stock, v_ancien_stock - NEW.quantite,
-            CONCAT('Commande n°', NEW.id_commande));
-END$$
-
-DELIMITER ;
-
-DELIMITER $$
-
--- Quand une commande passe en "annulee", on remet les quantités en stock
--- et on garde une trace de chaque produit concerné
-CREATE TRIGGER trg_commandes_stock_apres_annulation
-AFTER UPDATE ON commandes
-FOR EACH ROW
-BEGIN
-    IF NEW.statut = 'annulee' AND OLD.statut <> 'annulee' THEN
-        INSERT INTO mouvements_stock (id_produit, ancien_stock, nouveau_stock, motif)
-        SELECT p.id_produit, p.stock, p.stock + d.quantite,
-               CONCAT('Annulation commande n°', NEW.id_commande)
-          FROM details_commandes d
-          JOIN produits p ON p.id_produit = d.id_produit
-         WHERE d.id_commande = NEW.id_commande;
-
-        UPDATE produits p
-          JOIN details_commandes d ON d.id_produit = p.id_produit
-           SET p.stock = p.stock + d.quantite
-         WHERE d.id_commande = NEW.id_commande;
-    END IF;
-END$$
-
-DELIMITER ;
-
--- Curseur : liste les produits actifs d'une catégorie, ligne par ligne
-DELIMITER $$
-
+-- Liste les produits actifs d'une catégorie avec un curseur
 CREATE PROCEDURE afficherProduitsCategorie(IN p_id_categorie INT UNSIGNED)
 BEGIN
     DECLARE v_fin        INT DEFAULT 0;
@@ -403,70 +359,104 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS tmp_affichage;
 END$$
 
-DELIMITER ;
+-- Inscription : le rôle est toujours "client", on ne peut pas créer un admin depuis le site
+CREATE PROCEDURE creerCompte(
+    IN  p_nom          VARCHAR(100),
+    IN  p_prenom       VARCHAR(100),
+    IN  p_email        VARCHAR(255),
+    IN  p_mot_de_passe VARCHAR(255),
+    IN  p_telephone    VARCHAR(20),
+    IN  p_adresse      VARCHAR(255),
+    OUT p_id_utilisateur INT UNSIGNED
+)
+BEGIN
+    IF p_nom IS NULL OR p_nom = '' OR p_prenom IS NULL OR p_prenom = '' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Le nom et le prénom sont obligatoires';
+    END IF;
 
--- Rôles et droits (MySQL 8+)
--- Les rôles et les comptes sont créés au niveau du serveur,
--- donc on les supprime d'abord pour pouvoir relancer le script.
-DROP USER IF EXISTS 'admin_shop'@'localhost';
-DROP USER IF EXISTS 'client_shop'@'localhost';
-DROP ROLE IF EXISTS role_admin, role_client;
+    IF EXISTS (SELECT 1 FROM utilisateurs WHERE email = p_email) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Cet email est déjà utilisé';
+    END IF;
 
-CREATE ROLE role_admin, role_client;
+    INSERT INTO utilisateurs (nom, prenom, email, mot_de_passe, telephone, adresse)
+    VALUES (p_nom, p_prenom, p_email, p_mot_de_passe, p_telephone, p_adresse);
 
--- Admin : gère le catalogue, les commandes et le stock
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.categories TO role_admin;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.utilisateurs TO role_admin;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.produits TO role_admin;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.commandes TO role_admin;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.details_commandes TO role_admin;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.paiements TO role_admin;
-GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.livraisons TO role_admin;
+    SET p_id_utilisateur = LAST_INSERT_ID();
+END$$
 
--- L'admin ne doit pas effacer l'historique du stock : pas de DELETE
-GRANT SELECT, INSERT, UPDATE ON gestion_commandes.mouvements_stock TO role_admin;
+-- Connexion : renvoie le compte correspondant à un email
+-- (le client n'a pas accès à la table utilisateurs, il passe par ici)
+CREATE PROCEDURE verifierConnexion(IN p_email VARCHAR(255))
+BEGIN
+    SELECT id_utilisateur, mot_de_passe, role, actif
+      FROM utilisateurs
+     WHERE email = p_email;
+END$$
 
-GRANT EXECUTE ON gestion_commandes.* TO role_admin;
+-- Liste les commandes d'un client, avec sa livraison si elle existe
+CREATE PROCEDURE mesCommandes(IN p_id_utilisateur INT UNSIGNED)
+BEGIN
+    SELECT c.id_commande, c.date_commande, c.statut, c.montant_total,
+           l.statut AS statut_livraison, l.transporteur, l.numero_suivi
+      FROM commandes c
+      LEFT JOIN livraisons l ON l.id_commande = c.id_commande
+     WHERE c.id_utilisateur = p_id_utilisateur
+     ORDER BY c.date_commande DESC;
+END$$
 
--- Client : lit le catalogue et utilise les procédures de commande
-GRANT SELECT ON gestion_commandes.categories TO role_client;
-GRANT SELECT ON gestion_commandes.produits TO role_client;
-GRANT EXECUTE ON PROCEDURE gestion_commandes.passerCommande TO role_client;
-GRANT EXECUTE ON PROCEDURE gestion_commandes.afficherProduitsCategorie TO role_client;
-GRANT EXECUTE ON FUNCTION gestion_commandes.totalCommande TO role_client;
+-- Crée ou met à jour la livraison d'une commande (un seul suivi par commande).
+-- Le statut de la commande suit celui de la livraison.
+CREATE PROCEDURE enregistrerLivraison(
+    IN p_id_commande  INT UNSIGNED,
+    IN p_transporteur VARCHAR(100),
+    IN p_numero_suivi VARCHAR(100),
+    IN p_statut       VARCHAR(20)
+)
+BEGIN
+    DECLARE v_nb_commandes INT DEFAULT 0;
 
--- Comptes de connexion (changer les mots de passe avant utilisation)
-CREATE USER 'admin_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_ADMIN';
-CREATE USER 'client_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_CLIENT';
+    IF p_statut NOT IN ('en_preparation', 'expediee', 'en_transit', 'livree') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Statut de livraison inconnu';
+    END IF;
 
-GRANT role_admin TO 'admin_shop'@'localhost';
-GRANT role_client TO 'client_shop'@'localhost';
-SET DEFAULT ROLE ALL TO 'admin_shop'@'localhost', 'client_shop'@'localhost';
+    SELECT COUNT(*) INTO v_nb_commandes
+      FROM commandes
+     WHERE id_commande = p_id_commande
+       AND statut <> 'annulee';
 
--- Sécurité : vues pour cacher les informations sensibles
+    IF v_nb_commandes = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Commande introuvable ou annulée';
+    END IF;
 
--- Catalogue visible par les clients : seulement les livres actifs
-CREATE OR REPLACE VIEW v_catalogue AS
-SELECT p.id_produit, p.isbn, p.titre, p.auteur, p.editeur,
-       p.prix, p.stock, p.image, c.nom AS categorie
-  FROM produits p
-  JOIN categories c ON c.id_categorie = p.id_categorie
- WHERE p.actif = 1;
+    START TRANSACTION;
 
--- Liste des utilisateurs sans le mot de passe, l'email, le téléphone ni l'adresse
-CREATE OR REPLACE VIEW v_utilisateurs_public AS
-SELECT id_utilisateur, nom, prenom, role, actif, date_inscription
-  FROM utilisateurs;
+    INSERT INTO livraisons (id_commande, transporteur, numero_suivi, statut, date_expedition, date_livraison)
+    VALUES (p_id_commande, p_transporteur, p_numero_suivi, p_statut,
+            IF(p_statut IN ('expediee', 'en_transit', 'livree'), NOW(), NULL),
+            IF(p_statut = 'livree', NOW(), NULL)) AS nouveau
+    ON DUPLICATE KEY UPDATE
+        transporteur    = nouveau.transporteur,
+        numero_suivi    = nouveau.numero_suivi,
+        statut          = nouveau.statut,
+        date_expedition = COALESCE(livraisons.date_expedition, nouveau.date_expedition),
+        date_livraison  = COALESCE(livraisons.date_livraison, nouveau.date_livraison);
 
--- Le client passe par la vue catalogue au lieu de la table produits
-REVOKE SELECT ON gestion_commandes.produits FROM role_client;
-GRANT SELECT ON gestion_commandes.v_catalogue TO role_client;
+    IF p_statut = 'livree' THEN
+        UPDATE commandes SET statut = 'livree' WHERE id_commande = p_id_commande;
+    ELSEIF p_statut IN ('expediee', 'en_transit') THEN
+        UPDATE commandes SET statut = 'expediee' WHERE id_commande = p_id_commande;
+    END IF;
 
--- Export CSV des lignes de commandes sur une période
+    COMMIT;
+END$$
+
+-- Export CSV des lignes de commandes sur une période.
 -- Le fichier est écrit sur le serveur MySQL, dans un dossier autorisé
 -- par secure_file_priv.
-DELIMITER $$
-
 CREATE PROCEDURE exporterDetailsCommandes(
     IN p_date_debut DATETIME,
     IN p_date_fin   DATETIME,
@@ -522,129 +512,109 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS tmp_export_csv;
 END$$
 
+-- 3. Déclencheurs
+
+-- Quand une ligne de commande est ajoutée : on retire la quantité du stock
+-- et on garde une trace dans mouvements_stock
+CREATE TRIGGER trg_details_stock_apres_insert
+AFTER INSERT ON details_commandes
+FOR EACH ROW
+BEGIN
+    DECLARE v_ancien_stock INT;
+
+    SELECT stock INTO v_ancien_stock
+      FROM produits
+     WHERE id_produit = NEW.id_produit;
+
+    UPDATE produits
+       SET stock = stock - NEW.quantite
+     WHERE id_produit = NEW.id_produit;
+
+    INSERT INTO mouvements_stock (id_produit, ancien_stock, nouveau_stock, motif)
+    VALUES (NEW.id_produit, v_ancien_stock, v_ancien_stock - NEW.quantite,
+            CONCAT('Commande n°', NEW.id_commande));
+END$$
+
+-- Quand une commande passe en "annulee" : on remet les quantités en stock
+-- et on garde une trace de chaque produit concerné
+CREATE TRIGGER trg_commandes_stock_apres_annulation
+AFTER UPDATE ON commandes
+FOR EACH ROW
+BEGIN
+    IF NEW.statut = 'annulee' AND OLD.statut <> 'annulee' THEN
+        INSERT INTO mouvements_stock (id_produit, ancien_stock, nouveau_stock, motif)
+        SELECT p.id_produit, p.stock, p.stock + d.quantite,
+               CONCAT('Annulation commande n°', NEW.id_commande)
+          FROM details_commandes d
+          JOIN produits p ON p.id_produit = d.id_produit
+         WHERE d.id_commande = NEW.id_commande;
+
+        UPDATE produits p
+          JOIN details_commandes d ON d.id_produit = p.id_produit
+           SET p.stock = p.stock + d.quantite
+         WHERE d.id_commande = NEW.id_commande;
+    END IF;
+END$$
+
 DELIMITER ;
 
--- Compte utilisé par le script de sauvegarde (lecture seule)
+-- 4. Vues
+
+-- Catalogue visible par les clients : seulement les livres actifs
+CREATE OR REPLACE VIEW v_catalogue AS
+SELECT p.id_produit, p.isbn, p.titre, p.auteur, p.editeur,
+       p.prix, p.stock, p.image, c.nom AS categorie
+  FROM produits p
+  JOIN categories c ON c.id_categorie = p.id_categorie
+ WHERE p.actif = 1;
+
+-- Utilisateurs sans mot de passe, email, téléphone ni adresse
+CREATE OR REPLACE VIEW v_utilisateurs_public AS
+SELECT id_utilisateur, nom, prenom, role, actif, date_inscription
+  FROM utilisateurs;
+
+-- 5. Comptes, rôles et droits
+
+DROP USER IF EXISTS 'admin_shop'@'localhost';
+DROP USER IF EXISTS 'client_shop'@'localhost';
 DROP USER IF EXISTS 'backup_shop'@'localhost';
-CREATE USER 'backup_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_BACKUP';
-GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES ON gestion_commandes.* TO 'backup_shop'@'localhost';
+DROP ROLE IF EXISTS role_admin, role_client;
 
--- Connexion : renvoie le compte correspondant à un email.
--- Le client n'a pas accès à la table utilisateurs, il passe par cette procédure.
-DELIMITER $$
+CREATE ROLE role_admin, role_client;
 
-CREATE PROCEDURE verifierConnexion(IN p_email VARCHAR(255))
-BEGIN
-    SELECT id_utilisateur, mot_de_passe, role, actif
-      FROM utilisateurs
-     WHERE email = p_email;
-END$$
+-- Admin : gère le catalogue, les commandes et les livraisons
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.categories TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.utilisateurs TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.produits TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.commandes TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.details_commandes TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.paiements TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.livraisons TO role_admin;
 
-DELIMITER ;
+-- L'admin ne doit pas effacer l'historique du stock : pas de DELETE
+GRANT SELECT, INSERT, UPDATE ON gestion_commandes.mouvements_stock TO role_admin;
 
+-- Toutes les procédures et la fonction
+GRANT EXECUTE ON gestion_commandes.* TO role_admin;
+
+-- Client : lit le catalogue (par la vue) et utilise les procédures de commande
+GRANT SELECT ON gestion_commandes.categories TO role_client;
+GRANT SELECT ON gestion_commandes.v_catalogue TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.passerCommande TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.afficherProduitsCategorie TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.verifierConnexion TO role_client;
-
--- Inscription d'un client. Le rôle est toujours "client" :
--- on ne peut pas créer un administrateur depuis le site.
-DELIMITER $$
-
-CREATE PROCEDURE creerCompte(
-    IN  p_nom          VARCHAR(100),
-    IN  p_prenom       VARCHAR(100),
-    IN  p_email        VARCHAR(255),
-    IN  p_mot_de_passe VARCHAR(255),
-    IN  p_telephone    VARCHAR(20),
-    IN  p_adresse      VARCHAR(255),
-    OUT p_id_utilisateur INT UNSIGNED
-)
-BEGIN
-    IF p_nom IS NULL OR p_nom = '' OR p_prenom IS NULL OR p_prenom = '' THEN
-        SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Le nom et le prénom sont obligatoires';
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM utilisateurs WHERE email = p_email) THEN
-        SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Cet email est déjà utilisé';
-    END IF;
-
-    INSERT INTO utilisateurs (nom, prenom, email, mot_de_passe, telephone, adresse)
-    VALUES (p_nom, p_prenom, p_email, p_mot_de_passe, p_telephone, p_adresse);
-
-    SET p_id_utilisateur = LAST_INSERT_ID();
-END$$
-
-DELIMITER ;
-
 GRANT EXECUTE ON PROCEDURE gestion_commandes.creerCompte TO role_client;
-
--- Liste les commandes d'un client, avec le suivi de livraison s'il existe
-DELIMITER $$
-
-CREATE PROCEDURE mesCommandes(IN p_id_utilisateur INT UNSIGNED)
-BEGIN
-    SELECT c.id_commande, c.date_commande, c.statut, c.montant_total,
-           l.statut AS statut_livraison, l.transporteur, l.numero_suivi
-      FROM commandes c
-      LEFT JOIN livraisons l ON l.id_commande = c.id_commande
-     WHERE c.id_utilisateur = p_id_utilisateur
-     ORDER BY c.date_commande DESC;
-END$$
-
-DELIMITER ;
-
 GRANT EXECUTE ON PROCEDURE gestion_commandes.mesCommandes TO role_client;
+GRANT EXECUTE ON FUNCTION gestion_commandes.totalCommande TO role_client;
 
--- Enregistre ou met à jour la livraison d'une commande (un seul suivi par commande).
--- Le statut de la commande suit celui de la livraison.
-DELIMITER $$
+-- Comptes de connexion (changer les mots de passe avant utilisation)
+CREATE USER 'admin_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_ADMIN';
+CREATE USER 'client_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_CLIENT';
+CREATE USER 'backup_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_BACKUP';
 
-CREATE PROCEDURE enregistrerLivraison(
-    IN p_id_commande  INT UNSIGNED,
-    IN p_transporteur VARCHAR(100),
-    IN p_numero_suivi VARCHAR(100),
-    IN p_statut       VARCHAR(20)
-)
-BEGIN
-    DECLARE v_nb_commandes INT DEFAULT 0;
+GRANT role_admin TO 'admin_shop'@'localhost';
+GRANT role_client TO 'client_shop'@'localhost';
+SET DEFAULT ROLE ALL TO 'admin_shop'@'localhost', 'client_shop'@'localhost';
 
-    IF p_statut NOT IN ('en_preparation', 'expediee', 'en_transit', 'livree') THEN
-        SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Statut de livraison inconnu';
-    END IF;
-
-    SELECT COUNT(*) INTO v_nb_commandes
-      FROM commandes
-     WHERE id_commande = p_id_commande
-       AND statut <> 'annulee';
-
-    IF v_nb_commandes = 0 THEN
-        SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Commande introuvable ou annulée';
-    END IF;
-
-    START TRANSACTION;
-
-    INSERT INTO livraisons (id_commande, transporteur, numero_suivi, statut, date_expedition, date_livraison)
-    VALUES (p_id_commande, p_transporteur, p_numero_suivi, p_statut,
-            IF(p_statut IN ('expediee', 'en_transit', 'livree'), NOW(), NULL),
-            IF(p_statut = 'livree', NOW(), NULL)) AS nouveau
-    ON DUPLICATE KEY UPDATE
-        transporteur    = nouveau.transporteur,
-        numero_suivi    = nouveau.numero_suivi,
-        statut          = nouveau.statut,
-        date_expedition = COALESCE(livraisons.date_expedition, nouveau.date_expedition),
-        date_livraison  = COALESCE(livraisons.date_livraison, nouveau.date_livraison);
-
-    IF p_statut = 'livree' THEN
-        UPDATE commandes SET statut = 'livree' WHERE id_commande = p_id_commande;
-    ELSEIF p_statut IN ('expediee', 'en_transit') THEN
-        UPDATE commandes SET statut = 'expediee' WHERE id_commande = p_id_commande;
-    END IF;
-
-    COMMIT;
-END$$
-
-DELIMITER ;
-
-GRANT EXECUTE ON PROCEDURE gestion_commandes.enregistrerLivraison TO role_admin;
+-- Compte de sauvegarde : lecture seule, utilisé par scripts/sauvegarde.ps1
+GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES ON gestion_commandes.* TO 'backup_shop'@'localhost';
