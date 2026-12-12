@@ -543,3 +543,37 @@ END$$
 DELIMITER ;
 
 GRANT EXECUTE ON PROCEDURE gestion_commandes.verifierConnexion TO role_client;
+
+-- Inscription d'un client. Le rôle est toujours "client" :
+-- on ne peut pas créer un administrateur depuis le site.
+DELIMITER $$
+
+CREATE PROCEDURE creerCompte(
+    IN  p_nom          VARCHAR(100),
+    IN  p_prenom       VARCHAR(100),
+    IN  p_email        VARCHAR(255),
+    IN  p_mot_de_passe VARCHAR(255),
+    IN  p_telephone    VARCHAR(20),
+    IN  p_adresse      VARCHAR(255),
+    OUT p_id_utilisateur INT UNSIGNED
+)
+BEGIN
+    IF p_nom IS NULL OR p_nom = '' OR p_prenom IS NULL OR p_prenom = '' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Le nom et le prénom sont obligatoires';
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM utilisateurs WHERE email = p_email) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Cet email est déjà utilisé';
+    END IF;
+
+    INSERT INTO utilisateurs (nom, prenom, email, mot_de_passe, telephone, adresse)
+    VALUES (p_nom, p_prenom, p_email, p_mot_de_passe, p_telephone, p_adresse);
+
+    SET p_id_utilisateur = LAST_INSERT_ID();
+END$$
+
+DELIMITER ;
+
+GRANT EXECUTE ON PROCEDURE gestion_commandes.creerCompte TO role_client;
