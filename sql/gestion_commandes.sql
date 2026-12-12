@@ -224,7 +224,8 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS tmp_lignes;
     CREATE TEMPORARY TABLE tmp_lignes (
         id_produit INT UNSIGNED NOT NULL,
-        quantite   INT NOT NULL
+        quantite   INT NOT NULL,
+        prix       DECIMAL(10,2)
     );
 
     INSERT INTO tmp_lignes (id_produit, quantite)
@@ -267,11 +268,16 @@ BEGIN
 
     SET p_id_commande = LAST_INSERT_ID();
 
-    -- Le prix du produit est copié dans la ligne de commande
+    -- On recopie le prix dans la table temporaire.
+    -- L'insertion ci-dessous ne doit pas lire produits : le déclencheur
+    -- modifie produits pendant l'insertion (erreur 1442 sinon).
+    UPDATE tmp_lignes t
+      JOIN produits p ON p.id_produit = t.id_produit
+       SET t.prix = p.prix;
+
     INSERT INTO details_commandes (id_commande, id_produit, quantite, prix_unitaire)
-    SELECT p_id_commande, p.id_produit, t.quantite, p.prix
-      FROM tmp_lignes t
-      JOIN produits p ON p.id_produit = t.id_produit;
+    SELECT p_id_commande, t.id_produit, t.quantite, t.prix
+      FROM tmp_lignes t;
 
     UPDATE commandes
        SET montant_total = totalCommande(p_id_commande)
@@ -522,3 +528,18 @@ DELIMITER ;
 DROP USER IF EXISTS 'backup_shop'@'localhost';
 CREATE USER 'backup_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_BACKUP';
 GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES ON gestion_commandes.* TO 'backup_shop'@'localhost';
+
+-- Connexion : renvoie le compte correspondant à un email.
+-- Le client n'a pas accès à la table utilisateurs, il passe par cette procédure.
+DELIMITER $$
+
+CREATE PROCEDURE verifierConnexion(IN p_email VARCHAR(255))
+BEGIN
+    SELECT id_utilisateur, mot_de_passe, role, actif
+      FROM utilisateurs
+     WHERE email = p_email;
+END$$
+
+DELIMITER ;
+
+GRANT EXECUTE ON PROCEDURE gestion_commandes.verifierConnexion TO role_client;
