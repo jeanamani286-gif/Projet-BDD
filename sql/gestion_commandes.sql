@@ -577,3 +577,74 @@ END$$
 DELIMITER ;
 
 GRANT EXECUTE ON PROCEDURE gestion_commandes.creerCompte TO role_client;
+
+-- Liste les commandes d'un client, avec le suivi de livraison s'il existe
+DELIMITER $$
+
+CREATE PROCEDURE mesCommandes(IN p_id_utilisateur INT UNSIGNED)
+BEGIN
+    SELECT c.id_commande, c.date_commande, c.statut, c.montant_total,
+           l.statut AS statut_livraison, l.transporteur, l.numero_suivi
+      FROM commandes c
+      LEFT JOIN livraisons l ON l.id_commande = c.id_commande
+     WHERE c.id_utilisateur = p_id_utilisateur
+     ORDER BY c.date_commande DESC;
+END$$
+
+DELIMITER ;
+
+GRANT EXECUTE ON PROCEDURE gestion_commandes.mesCommandes TO role_client;
+
+-- Enregistre ou met à jour la livraison d'une commande (un seul suivi par commande).
+-- Le statut de la commande suit celui de la livraison.
+DELIMITER $$
+
+CREATE PROCEDURE enregistrerLivraison(
+    IN p_id_commande  INT UNSIGNED,
+    IN p_transporteur VARCHAR(100),
+    IN p_numero_suivi VARCHAR(100),
+    IN p_statut       VARCHAR(20)
+)
+BEGIN
+    DECLARE v_nb_commandes INT DEFAULT 0;
+
+    IF p_statut NOT IN ('en_preparation', 'expediee', 'en_transit', 'livree') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Statut de livraison inconnu';
+    END IF;
+
+    SELECT COUNT(*) INTO v_nb_commandes
+      FROM commandes
+     WHERE id_commande = p_id_commande
+       AND statut <> 'annulee';
+
+    IF v_nb_commandes = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Commande introuvable ou annulée';
+    END IF;
+
+    START TRANSACTION;
+
+    INSERT INTO livraisons (id_commande, transporteur, numero_suivi, statut, date_expedition, date_livraison)
+    VALUES (p_id_commande, p_transporteur, p_numero_suivi, p_statut,
+            IF(p_statut IN ('expediee', 'en_transit', 'livree'), NOW(), NULL),
+            IF(p_statut = 'livree', NOW(), NULL)) AS nouveau
+    ON DUPLICATE KEY UPDATE
+        transporteur    = nouveau.transporteur,
+        numero_suivi    = nouveau.numero_suivi,
+        statut          = nouveau.statut,
+        date_expedition = COALESCE(livraisons.date_expedition, nouveau.date_expedition),
+        date_livraison  = COALESCE(livraisons.date_livraison, nouveau.date_livraison);
+
+    IF p_statut = 'livree' THEN
+        UPDATE commandes SET statut = 'livree' WHERE id_commande = p_id_commande;
+    ELSEIF p_statut IN ('expediee', 'en_transit') THEN
+        UPDATE commandes SET statut = 'expediee' WHERE id_commande = p_id_commande;
+    END IF;
+
+    COMMIT;
+END$$
+
+DELIMITER ;
+
+GRANT EXECUTE ON PROCEDURE gestion_commandes.enregistrerLivraison TO role_admin;
