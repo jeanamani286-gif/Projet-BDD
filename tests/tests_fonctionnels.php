@@ -1,12 +1,6 @@
 <?php
 declare(strict_types=1);
 
-// Tests fonctionnels de la base gestion_commandes.
-// À lancer en local avec PHP en ligne de commande :
-//   php tests\tests_fonctionnels.php
-// Ils utilisent le compte root de la base de développement
-// et suppriment les données qu'ils créent.
-
 $pdo = new PDO(
     'mysql:host=localhost;dbname=gestion_commandes;charset=utf8mb4',
     'root',
@@ -32,7 +26,6 @@ function verifier(string $nom, bool $condition): void
     }
 }
 
-// Appelle une procédure et lit tous ses résultats, pour que les erreurs remontent
 function appeler(PDO $pdo, string $sql, array $params = []): void
 {
     $stmt = $pdo->prepare($sql);
@@ -48,7 +41,6 @@ function valeur(PDO $pdo, string $sql): mixed
     return $pdo->query($sql)->fetchColumn();
 }
 
-// Renvoie true si l'appel lève une erreur
 function echoue(callable $appel): bool
 {
     try {
@@ -72,7 +64,6 @@ function nettoyer(PDO $pdo): void
 
 nettoyer($pdo);
 
-// Catégorie et livre de test
 $pdo->exec("INSERT INTO categories (nom, description) VALUES ('TEST_roman', 'test')");
 $idCategorie = (int) valeur($pdo, "SELECT id_categorie FROM categories WHERE nom = 'TEST_roman'");
 
@@ -92,7 +83,6 @@ verifier('ajouterProduit refuse un prix nul',
         $idCategorie, '9990000000002', 'Mauvais', 'x', null, null, 0, 1, null,
     ])));
 
-// Comptes
 appeler($pdo, 'CALL creerCompte(?, ?, ?, ?, ?, ?, @id)', [
     'Test', 'Client', 'test-client@example.invalid', password_hash('secret123', PASSWORD_DEFAULT), null, null,
 ]);
@@ -114,7 +104,6 @@ $compte->closeCursor();
 verifier('verifierConnexion renvoie le compte et un hash vérifiable',
     $ligne !== false && password_verify('secret123', $ligne['mot_de_passe']));
 
-// Commandes et stock
 appeler($pdo, 'CALL passerCommande(?, ?, ?, @commande)', [
     $idClient, 'Rue du test 1', json_encode([['id_produit' => $idProduit, 'quantite' => 3]]),
 ]);
@@ -143,7 +132,6 @@ verifier('passerCommande refuse une quantité supérieure au stock',
 verifier('une commande refusée ne change pas le stock',
     (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 7);
 
-// Annulation : le stock doit revenir, une seule fois
 $pdo->exec("UPDATE commandes SET statut = 'annulee' WHERE id_commande = $idCommande");
 verifier('l\'annulation remet le stock (7 -> 10)',
     (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 10);
@@ -152,7 +140,6 @@ $pdo->exec("UPDATE commandes SET statut = 'annulee' WHERE id_commande = $idComma
 verifier('annuler deux fois ne remet pas le stock en double',
     (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 10);
 
-// Curseur et vues
 appeler($pdo, 'CALL afficherProduitsCategorie(?)', [$idCategorie]);
 verifier('afficherProduitsCategorie liste le livre de la catégorie',
     (int) valeur($pdo, "SELECT COUNT(*) FROM produits WHERE id_categorie = $idCategorie AND actif = 1") === 1);
@@ -172,7 +159,6 @@ $colonnesVue = $pdo->query('SHOW COLUMNS FROM v_utilisateurs_public')->fetchAll(
 verifier('la vue v_utilisateurs_public ne contient pas le mot de passe',
     !in_array('mot_de_passe', $colonnesVue, true) && !in_array('email', $colonnesVue, true));
 
-// Droits : l'admin ne doit pas pouvoir supprimer l'historique du stock
 $droits = $pdo->query("SHOW GRANTS FOR 'role_admin'@'%'")->fetchAll(PDO::FETCH_COLUMN);
 $peutSupprimerHistorique = false;
 foreach ($droits as $ligne) {
@@ -182,7 +168,6 @@ foreach ($droits as $ligne) {
 }
 verifier('role_admin ne peut pas supprimer mouvements_stock', !$peutSupprimerHistorique);
 
-// Suivi de commande : expédition, livraison, puis statut inconnu
 appeler($pdo, 'CALL passerCommande(?, ?, ?, @suivi)', [
     $idClient, 'Rue du test 2', json_encode([['id_produit' => $idProduit, 'quantite' => 1]]),
 ]);
@@ -209,14 +194,11 @@ verifier('mesCommandes renvoie les commandes du client avec leur livraison',
     && in_array($idSuivi, array_column($commandesClient, 'id_commande'), true)
     && in_array('livree', array_column($commandesClient, 'statut_livraison'), true));
 
-// Droits : les tests utilisent root, donc on vérifie directement que le client
-// peut exécuter passerCommande (un DROP PROCEDURE supprime ce droit)
 verifier('role_client peut exécuter passerCommande',
     (int) valeur($pdo, "SELECT COUNT(*) FROM mysql.procs_priv
                         WHERE Db = 'gestion_commandes' AND Routine_name = 'passercommande'
                           AND User = 'role_client'") === 1);
 
-// Export CSV : dépend de secure_file_priv
 $dossier = valeur($pdo, "SELECT @@secure_file_priv");
 if ($dossier === null || $dossier === '') {
     echo "[SKIP]   export CSV : secure_file_priv n'autorise pas l'écriture\n";

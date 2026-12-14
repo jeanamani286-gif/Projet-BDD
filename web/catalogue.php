@@ -5,24 +5,19 @@ require __DIR__ . '/db.php';
 
 $pdo = connexion();
 
-// Liste des catégories pour le menu déroulant
 $categories = $pdo->query('SELECT id_categorie, nom FROM categories ORDER BY nom')->fetchAll();
 
-// Catégorie choisie, ou rien pour tout le catalogue
 $idCategorie = filter_input(INPUT_GET, 'categorie', FILTER_VALIDATE_INT);
 $erreur = null;
 $produits = [];
 
 if ($idCategorie) {
-    // Le curseur de la base fait la liste de cette catégorie
     try {
         $produits = appeler($pdo, 'CALL afficherProduitsCategorie(?)', [$idCategorie]);
     } catch (PDOException $e) {
-        // La procédure renvoie une erreur si la catégorie n'existe pas
         $erreur = 'Cette catégorie n\'existe pas.';
     }
 } else {
-    // Sans catégorie : la vue catalogue ne montre que les livres actifs
     $produits = $pdo->query('SELECT titre, auteur, prix, stock, categorie FROM v_catalogue ORDER BY titre')->fetchAll();
 }
 ?>

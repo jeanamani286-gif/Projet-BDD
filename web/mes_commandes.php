@@ -6,7 +6,6 @@ require __DIR__ . '/db.php';
 session_start();
 exigerConnexion();
 
-// Seules les commandes de la personne connectée sont renvoyées
 $pdo = connexion();
 $commandes = appeler($pdo, 'CALL mesCommandes(?)', [$_SESSION['id_utilisateur']]);
 ?>

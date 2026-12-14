@@ -13,7 +13,7 @@ $pdo = connexion('admin');
 $categories = $pdo->query('SELECT id_categorie, nom FROM categories ORDER BY nom')->fetchAll();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    // Lecture des champs du formulaire
+    verifierCsrf();
     $idCategorie = filter_var($_POST['id_categorie'] ?? null, FILTER_VALIDATE_INT);
     $isbn = trim($_POST['isbn'] ?? '');
     $titre = trim($_POST['titre'] ?? '');
@@ -24,7 +24,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $prix = str_replace(',', '.', trim($_POST['prix'] ?? ''));
     $stock = filter_var($_POST['stock'] ?? null, FILTER_VALIDATE_INT);
 
-    // Vérifications de base avant d'appeler la procédure
     if (!$idCategorie) {
         $erreur = 'Choisissez une catégorie.';
     } elseif (!preg_match('/^\d{13}$/', $isbn)) {
@@ -51,7 +50,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $idProduit = (int) $pdo->query('SELECT @id_produit')->fetchColumn();
             $message = "Produit n° $idProduit ajouté.";
         } catch (PDOException $e) {
-            // Erreur 1062 : l'ISBN existe déjà (contrainte UNIQUE)
             $erreur = $e->errorInfo[1] === 1062
                 ? 'Un produit avec cet ISBN existe déjà.'
                 : messageErreur($e, 'Le produit n\'a pas pu être ajouté.');
@@ -77,6 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <form method="post" action="admin_produit.php">
+        <?= champCsrf() ?>
         <label>
             Catégorie :
             <select name="id_categorie" required>

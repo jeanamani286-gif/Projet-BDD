@@ -5,7 +5,6 @@ require __DIR__ . '/db.php';
 
 session_start();
 
-// L'identifiant vient de la session, jamais du formulaire
 $idUtilisateur = $_SESSION['id_utilisateur'] ?? null;
 $message = null;
 $erreur = null;
@@ -15,9 +14,9 @@ $pdo = connexion();
 if ($idUtilisateur === null) {
     $erreur = 'Vous devez être connecté pour passer une commande.';
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verifierCsrf();
     $adresse = trim($_POST['adresse_livraison'] ?? '');
 
-    // On garde seulement les lignes avec une quantité positive
     $lignes = [];
     foreach ($_POST['quantite'] ?? [] as $idProduit => $quantite) {
         $idProduit = filter_var($idProduit, FILTER_VALIDATE_INT);
@@ -41,13 +40,11 @@ if ($idUtilisateur === null) {
             $idCommande = (int) $pdo->query('SELECT @id_commande')->fetchColumn();
             $message = "Commande n° $idCommande enregistrée.";
         } catch (PDOException $e) {
-            // Le message vient de la procédure (stock insuffisant, livre inactif...)
             $erreur = messageErreur($e, 'La commande n\'a pas pu être enregistrée.');
         }
     }
 }
 
-// Les livres disponibles (la vue ne montre que les livres actifs)
 $produits = [];
 if ($idUtilisateur !== null) {
     $produits = $pdo->query('SELECT id_produit, titre, auteur, prix, stock FROM v_catalogue ORDER BY titre')->fetchAll();
@@ -72,6 +69,7 @@ if ($idUtilisateur !== null) {
 
     <?php if ($idUtilisateur !== null): ?>
         <form method="post" action="commande.php">
+            <?= champCsrf() ?>
             <label>
                 Adresse de livraison :
                 <input type="text" name="adresse_livraison" maxlength="255" required>

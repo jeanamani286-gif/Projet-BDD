@@ -1,8 +1,6 @@
 <?php
 declare(strict_types=1);
 
-// Ouvre la connexion à la base.
-// $profil vaut 'client' (par défaut) ou 'admin' : chaque profil a son propre compte MySQL.
 function connexion(string $profil = 'client'): PDO
 {
     $config = require __DIR__ . '/config.local.php';
@@ -17,8 +15,6 @@ function connexion(string $profil = 'client'): PDO
     ]);
 }
 
-// Appelle une procédure (CALL) et renvoie les lignes de son premier résultat.
-// On lit aussi les résultats suivants : c'est là que MySQL signale certaines erreurs.
 function appeler(PDO $pdo, string $sql, array $params = []): array
 {
     $stmt = $pdo->prepare($sql);
@@ -26,20 +22,17 @@ function appeler(PDO $pdo, string $sql, array $params = []): array
 
     $lignes = $stmt->fetchAll();
     while ($stmt->nextRowset()) {
-        // rien à faire, on parcourt juste les résultats
     }
     $stmt->closeCursor();
 
     return $lignes;
 }
 
-// Renvoie le message d'erreur de MySQL, ou un message par défaut
 function messageErreur(PDOException $e, string $parDefaut): string
 {
     return $e->errorInfo[2] ?? $parDefaut;
 }
 
-// Bloque la page si personne n'est connecté
 function exigerConnexion(): void
 {
     if (!isset($_SESSION['id_utilisateur'])) {
@@ -48,11 +41,34 @@ function exigerConnexion(): void
     }
 }
 
-// Bloque la page si la personne connectée n'est pas administrateur
 function exigerAdmin(): void
 {
     if (!isset($_SESSION['id_utilisateur']) || ($_SESSION['role'] ?? '') !== 'admin') {
         http_response_code(403);
         exit('Accès réservé aux administrateurs. <a href="connexion.php">Se connecter</a>');
+    }
+}
+
+function jetonCsrf(): string
+{
+    if (!isset($_SESSION['csrf'])) {
+        $_SESSION['csrf'] = bin2hex(random_bytes(32));
+    }
+
+    return $_SESSION['csrf'];
+}
+
+function champCsrf(): string
+{
+    return '<input type="hidden" name="csrf" value="' . htmlspecialchars(jetonCsrf()) . '">';
+}
+
+function verifierCsrf(): void
+{
+    $recu = $_POST['csrf'] ?? '';
+
+    if (!isset($_SESSION['csrf']) || !hash_equals($_SESSION['csrf'], $recu)) {
+        http_response_code(403);
+        exit('Formulaire invalide : rechargez la page et réessayez.');
     }
 }

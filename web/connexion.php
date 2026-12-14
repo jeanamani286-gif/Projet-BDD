@@ -5,7 +5,6 @@ require __DIR__ . '/db.php';
 
 session_start();
 
-// Déjà connecté : direction le catalogue
 if (isset($_SESSION['id_utilisateur'])) {
     header('Location: catalogue.php');
     exit;
@@ -14,6 +13,7 @@ if (isset($_SESSION['id_utilisateur'])) {
 $erreur = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verifierCsrf();
     $email = trim($_POST['email'] ?? '');
     $motDePasse = $_POST['mot_de_passe'] ?? '';
 
@@ -24,7 +24,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $lignes = appeler($pdo, 'CALL verifierConnexion(?)', [$email]);
         $compte = $lignes[0] ?? null;
 
-        // Le même message dans tous les cas d'échec : on ne dit pas si l'email existe
         if ($compte && (int) $compte['actif'] === 1 && password_verify($motDePasse, $compte['mot_de_passe'])) {
             session_regenerate_id(true);
             $_SESSION['id_utilisateur'] = (int) $compte['id_utilisateur'];
@@ -51,6 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <form method="post" action="connexion.php">
+        <?= champCsrf() ?>
         <label>Email : <input type="email" name="email" required></label>
         <label>Mot de passe : <input type="password" name="mot_de_passe" required></label>
         <button type="submit">Se connecter</button>

@@ -3,10 +3,13 @@ declare(strict_types=1);
 
 require __DIR__ . '/db.php';
 
+session_start();
+
 $message = null;
 $erreur = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verifierCsrf();
     $nom = trim($_POST['nom'] ?? '');
     $prenom = trim($_POST['prenom'] ?? '');
     $email = trim($_POST['email'] ?? '');
@@ -14,7 +17,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $telephone = trim($_POST['telephone'] ?? '');
     $adresse = trim($_POST['adresse'] ?? '');
 
-    // Vérifications avant d'envoyer quoi que ce soit à la base
     if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
         $erreur = 'Adresse email invalide.';
     } elseif (mb_strlen($motDePasse) < 8) {
@@ -25,7 +27,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $pdo = connexion();
 
-            // Le mot de passe n'est jamais stocké en clair
             $hash = password_hash($motDePasse, PASSWORD_DEFAULT);
 
             appeler($pdo, 'CALL creerCompte(?, ?, ?, ?, ?, ?, @id_utilisateur)', [
@@ -61,6 +62,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <form method="post" action="inscription.php">
+        <?= champCsrf() ?>
         <label>Nom : <input type="text" name="nom" maxlength="100" required></label>
         <label>Prénom : <input type="text" name="prenom" maxlength="100" required></label>
         <label>Email : <input type="email" name="email" maxlength="255" required></label>

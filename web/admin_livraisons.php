@@ -13,6 +13,7 @@ $pdo = connexion('admin');
 $statutsLivraison = ['en_preparation', 'expediee', 'en_transit', 'livree'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verifierCsrf();
     $idCommande = filter_var($_POST['id_commande'] ?? null, FILTER_VALIDATE_INT);
     $transporteur = trim($_POST['transporteur'] ?? '');
     $numeroSuivi = trim($_POST['numero_suivi'] ?? '');
@@ -37,7 +38,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Commandes à traiter : ni annulées, ni livrées
 $commandes = $pdo->query(
     "SELECT c.id_commande, c.date_commande, c.statut, c.adresse_livraison,
             l.statut AS statut_livraison, l.transporteur, l.numero_suivi
@@ -87,6 +87,7 @@ $commandes = $pdo->query(
 
         <h2>Mettre à jour une livraison</h2>
         <form method="post" action="admin_livraisons.php">
+            <?= champCsrf() ?>
             <label>
                 Commande :
                 <select name="id_commande" required>
