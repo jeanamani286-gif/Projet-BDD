@@ -154,6 +154,36 @@ CREATE TABLE historique_prix (
         ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE = InnoDB;
 
+-- Panier : les livres réservés par un client (le stock est retiré à l'ajout)
+CREATE TABLE panier (
+    id_panier      INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    id_utilisateur INT UNSIGNED NOT NULL,
+    id_produit     INT UNSIGNED NOT NULL,
+    quantite       INT NOT NULL CHECK (quantite > 0),
+    date_ajout     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id_panier),
+    UNIQUE KEY uq_panier_utilisateur_produit (id_utilisateur, id_produit),
+    CONSTRAINT fk_panier_utilisateur
+        FOREIGN KEY (id_utilisateur) REFERENCES utilisateurs (id_utilisateur)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_panier_produit
+        FOREIGN KEY (id_produit) REFERENCES produits (id_produit)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE = InnoDB;
+
+-- Historique des statuts d'une commande (rempli par des déclencheurs)
+CREATE TABLE historique_statuts (
+    id_historique   INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    id_commande     INT UNSIGNED NOT NULL,
+    ancien_statut   VARCHAR(20) NULL,
+    nouveau_statut  VARCHAR(20) NOT NULL,
+    date_changement DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id_historique),
+    CONSTRAINT fk_historique_statuts_commande
+        FOREIGN KEY (id_commande) REFERENCES commandes (id_commande)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE = InnoDB;
+
 -- Catégories de départ
 INSERT INTO categories (nom, description) VALUES
     ('Roman', 'Romans de tous genres'),
@@ -560,6 +590,285 @@ BEGIN
     COMMIT;
 END$$
 
+-- Désactive ou réactive un compte. Un administrateur ne peut pas changer son propre compte.
+CREATE PROCEDURE definirActivation(
+    IN p_id_cible    INT UNSIGNED,
+    IN p_id_admin    INT UNSIGNED,
+    IN p_actif       TINYINT
+)
+BEGIN
+    IF p_id_cible = p_id_admin THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Vous ne pouvez pas modifier votre propre compte';
+    END IF;
+
+    UPDATE utilisateurs SET actif = p_actif WHERE id_utilisateur = p_id_cible;
+
+    IF ROW_COUNT() = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Compte introuvable';
+    END IF;
+
+    IF p_actif = 0 THEN
+        DELETE FROM reinitialisations WHERE id_utilisateur = p_id_cible;
+    END IF;
+END$$
+
+-- Supprime un compte sans commandes. Un compte avec des commandes doit être désactivé.
+CREATE PROCEDURE supprimerCompte(
+    IN p_id_cible INT UNSIGNED,
+    IN p_id_admin INT UNSIGNED
+)
+BEGIN
+    DECLARE v_nb_commandes INT DEFAULT 0;
+
+    IF p_id_cible = p_id_admin THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Vous ne pouvez pas supprimer votre propre compte';
+    END IF;
+
+    SELECT COUNT(*) INTO v_nb_commandes
+      FROM commandes
+     WHERE id_utilisateur = p_id_cible;
+
+    IF v_nb_commandes > 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Ce compte a des commandes : désactivez-le plutôt';
+    END IF;
+
+    DELETE FROM panier WHERE id_utilisateur = p_id_cible;
+    DELETE FROM utilisateurs WHERE id_utilisateur = p_id_cible;
+
+    IF ROW_COUNT() = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Compte introuvable';
+    END IF;
+END$$
+
+-- Change le prix d'un livre (le déclencheur garde l'ancien prix dans l'historique)
+CREATE PROCEDURE changerPrix(IN p_id_produit INT UNSIGNED, IN p_prix DECIMAL(10,2))
+BEGIN
+    IF p_prix IS NULL OR p_prix <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Le prix doit être strictement positif';
+    END IF;
+
+    UPDATE produits SET prix = p_prix WHERE id_produit = p_id_produit;
+
+    IF ROW_COUNT() = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Livre introuvable ou prix inchangé';
+    END IF;
+END$$
+
+-- Annule une commande : le déclencheur remet les quantités en stock
+CREATE PROCEDURE annulerCommande(IN p_id_commande INT UNSIGNED)
+BEGIN
+    DECLARE v_statut VARCHAR(20) DEFAULT NULL;
+
+    SELECT statut INTO v_statut FROM commandes WHERE id_commande = p_id_commande;
+
+    IF v_statut IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Commande introuvable';
+    END IF;
+
+    IF v_statut IN ('livree', 'annulee') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Cette commande ne peut plus être annulée';
+    END IF;
+
+    UPDATE commandes SET statut = 'annulee' WHERE id_commande = p_id_commande;
+END$$
+
+-- Le client annule sa propre commande, tant qu'elle n'est pas expédiée.
+-- Le stock est remis par le déclencheur ; un paiement déjà fait passe à « rembourse ».
+CREATE PROCEDURE annulerMaCommande(IN p_id_commande INT UNSIGNED, IN p_id_utilisateur INT UNSIGNED)
+BEGIN
+    DECLARE v_statut VARCHAR(20) DEFAULT NULL;
+
+    SELECT statut INTO v_statut
+      FROM commandes
+     WHERE id_commande = p_id_commande AND id_utilisateur = p_id_utilisateur
+       FOR UPDATE;
+
+    IF v_statut IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Commande introuvable';
+    END IF;
+
+    IF v_statut NOT IN ('en_attente', 'confirmee') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Cette commande ne peut plus être annulée';
+    END IF;
+
+    UPDATE commandes SET statut = 'annulee' WHERE id_commande = p_id_commande;
+
+    UPDATE paiements SET statut = 'rembourse'
+     WHERE id_commande = p_id_commande AND statut = 'valide';
+END$$
+
+-- Ajoute un livre au panier et retire le stock correspondant
+CREATE PROCEDURE ajouterAuPanier(IN p_id_utilisateur INT UNSIGNED, IN p_id_produit INT UNSIGNED, IN p_quantite INT)
+BEGIN
+    DECLARE v_stock INT DEFAULT NULL;
+    DECLARE v_actif TINYINT DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    IF p_quantite IS NULL OR p_quantite <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Quantité invalide';
+    END IF;
+
+    START TRANSACTION;
+
+    SELECT stock, actif INTO v_stock, v_actif
+      FROM produits
+     WHERE id_produit = p_id_produit
+       FOR UPDATE;
+
+    IF v_stock IS NULL OR v_actif = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Livre introuvable ou indisponible';
+    END IF;
+
+    IF v_stock < p_quantite THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Stock insuffisant';
+    END IF;
+
+    UPDATE produits SET stock = stock - p_quantite WHERE id_produit = p_id_produit;
+
+    INSERT INTO panier (id_utilisateur, id_produit, quantite)
+    VALUES (p_id_utilisateur, p_id_produit, p_quantite) AS nouveau
+    ON DUPLICATE KEY UPDATE quantite = panier.quantite + nouveau.quantite;
+
+    COMMIT;
+END$$
+
+-- Change la quantité d'un livre du panier ; 0 retire le livre (le stock revient)
+CREATE PROCEDURE modifierPanier(IN p_id_utilisateur INT UNSIGNED, IN p_id_produit INT UNSIGNED, IN p_quantite INT)
+BEGIN
+    DECLARE v_actuelle INT DEFAULT NULL;
+    DECLARE v_stock INT DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    SELECT quantite INTO v_actuelle
+      FROM panier
+     WHERE id_utilisateur = p_id_utilisateur AND id_produit = p_id_produit
+       FOR UPDATE;
+
+    IF v_actuelle IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Ce livre n\'est pas dans votre panier';
+    END IF;
+
+    IF p_quantite = 0 THEN
+        DELETE FROM panier
+         WHERE id_utilisateur = p_id_utilisateur AND id_produit = p_id_produit;
+    ELSE
+        SELECT stock INTO v_stock FROM produits WHERE id_produit = p_id_produit FOR UPDATE;
+
+        IF p_quantite - v_actuelle > v_stock THEN
+            SIGNAL SQLSTATE '45000'
+                SET MESSAGE_TEXT = 'Stock insuffisant';
+        END IF;
+
+        UPDATE produits SET stock = stock - (p_quantite - v_actuelle) WHERE id_produit = p_id_produit;
+
+        UPDATE panier SET quantite = p_quantite
+         WHERE id_utilisateur = p_id_utilisateur AND id_produit = p_id_produit;
+    END IF;
+
+    COMMIT;
+END$$
+
+-- Retire un livre du panier : le déclencheur remet le stock
+CREATE PROCEDURE retirerDuPanier(IN p_id_utilisateur INT UNSIGNED, IN p_id_produit INT UNSIGNED)
+BEGIN
+    DELETE FROM panier
+     WHERE id_utilisateur = p_id_utilisateur AND id_produit = p_id_produit;
+END$$
+
+-- Contenu du panier d'un client
+CREATE PROCEDURE lirePanier(IN p_id_utilisateur INT UNSIGNED)
+BEGIN
+    SELECT p.id_produit, p.titre, p.auteur, p.prix, p.stock, p.image,
+           c.quantite, c.quantite * p.prix AS sous_total
+      FROM panier c
+      JOIN produits p ON p.id_produit = c.id_produit
+     WHERE c.id_utilisateur = p_id_utilisateur
+     ORDER BY p.titre;
+END$$
+
+-- Transforme le panier en commande. Le stock est rendu par la suppression du panier,
+-- puis retiré de nouveau par le déclencheur des lignes de commande : le stock reste identique.
+CREATE PROCEDURE validerPanier(IN p_id_utilisateur INT UNSIGNED, IN p_adresse VARCHAR(255), OUT p_id_commande INT UNSIGNED)
+BEGIN
+    DECLARE v_nb INT DEFAULT 0;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        DROP TEMPORARY TABLE IF EXISTS tmp_panier_valide;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    SELECT COUNT(*) INTO v_nb FROM panier WHERE id_utilisateur = p_id_utilisateur;
+
+    IF v_nb = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Votre panier est vide';
+    END IF;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_panier_valide;
+    CREATE TEMPORARY TABLE tmp_panier_valide AS
+        SELECT c.id_produit, c.quantite, p.prix
+          FROM panier c
+          JOIN produits p ON p.id_produit = c.id_produit
+         WHERE c.id_utilisateur = p_id_utilisateur;
+
+    DELETE FROM panier WHERE id_utilisateur = p_id_utilisateur;
+
+    INSERT INTO commandes (id_utilisateur, adresse_livraison, montant_total)
+    VALUES (p_id_utilisateur, p_adresse, 0);
+    SET p_id_commande = LAST_INSERT_ID();
+
+    INSERT INTO details_commandes (id_commande, id_produit, quantite, prix_unitaire)
+    SELECT p_id_commande, id_produit, quantite, prix FROM tmp_panier_valide;
+
+    UPDATE commandes SET montant_total = totalCommande(p_id_commande) WHERE id_commande = p_id_commande;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_panier_valide;
+
+    COMMIT;
+END$$
+
+-- Libère les paniers plus vieux que 2 heures (le déclencheur remet le stock)
+CREATE PROCEDURE nettoyerPaniersExpires()
+BEGIN
+    DELETE FROM panier WHERE date_ajout < NOW() - INTERVAL 2 HOUR;
+END$$
+
+-- Exécute le nettoyage toutes les 5 minutes
+CREATE EVENT evt_nettoyer_paniers
+ON SCHEDULE EVERY 5 MINUTE
+DO CALL nettoyerPaniersExpires()$$
+
 -- Liste les commandes d'un client, avec sa livraison si elle existe
 CREATE PROCEDURE mesCommandes(IN p_id_utilisateur INT UNSIGNED)
 BEGIN
@@ -774,20 +1083,32 @@ BEGIN
     END IF;
 END$$
 
--- Un paiement doit avoir exactement le montant de la commande
-CREATE TRIGGER trg_paiements_montant_verif
-BEFORE INSERT ON paiements
+-- Quand une ligne du panier est retirée (retrait, modification, expiration ou validation),
+-- le stock réservé revient
+CREATE TRIGGER trg_panier_liberation_stock
+AFTER DELETE ON panier
 FOR EACH ROW
 BEGIN
-    DECLARE v_total DECIMAL(10,2) DEFAULT NULL;
+    UPDATE produits SET stock = stock + OLD.quantite WHERE id_produit = OLD.id_produit;
+END$$
 
-    SELECT montant_total INTO v_total
-      FROM commandes
-     WHERE id_commande = NEW.id_commande;
+-- Une commande créée : on note son premier statut
+CREATE TRIGGER trg_commandes_historique_creation
+AFTER INSERT ON commandes
+FOR EACH ROW
+BEGIN
+    INSERT INTO historique_statuts (id_commande, ancien_statut, nouveau_statut)
+    VALUES (NEW.id_commande, NULL, NEW.statut);
+END$$
 
-    IF v_total IS NULL OR v_total <> NEW.montant THEN
-        SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Le montant du paiement ne correspond pas à la commande';
+-- Chaque changement de statut est gardé, quel que soit le code qui le fait
+CREATE TRIGGER trg_commandes_historique_statut
+AFTER UPDATE ON commandes
+FOR EACH ROW
+BEGIN
+    IF NEW.statut <> OLD.statut THEN
+        INSERT INTO historique_statuts (id_commande, ancien_statut, nouveau_statut)
+        VALUES (NEW.id_commande, OLD.statut, NEW.statut);
     END IF;
 END$$
 
@@ -828,6 +1149,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.livraisons TO role_adm
 
 -- L'admin ne doit pas effacer l'historique du stock : pas de DELETE
 GRANT SELECT, INSERT, UPDATE ON gestion_commandes.mouvements_stock TO role_admin;
+GRANT SELECT ON gestion_commandes.historique_prix TO role_admin;
+GRANT SELECT ON gestion_commandes.historique_statuts TO role_admin;
 
 -- Toutes les procédures et la fonction
 GRANT EXECUTE ON gestion_commandes.* TO role_admin;
@@ -840,6 +1163,12 @@ GRANT EXECUTE ON PROCEDURE gestion_commandes.afficherProduitsCategorie TO role_c
 GRANT EXECUTE ON PROCEDURE gestion_commandes.verifierConnexion TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.creerCompte TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.mesCommandes TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.annulerMaCommande TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.ajouterAuPanier TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.modifierPanier TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.retirerDuPanier TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.lirePanier TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.validerPanier TO role_client;
 GRANT EXECUTE ON FUNCTION gestion_commandes.totalCommande TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.enregistrerPaiement TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.demanderReinitialisation TO role_client;

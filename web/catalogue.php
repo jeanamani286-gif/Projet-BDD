@@ -91,11 +91,7 @@ entete('Catalogue', $accueil ? 'accueil' : 'catalogue');
             <div class="grille">
                 <?php foreach ($livres as $l): ?>
                     <article class="livre">
-                        <?php if ($role === 'client' && (int) $l['stock'] > 0): ?>
-                            <a href="paiement.php?livre=<?= (int) $l['id_produit'] ?>" title="Acheter ce livre"><?= couverture($l['image'], $l['titre']) ?></a>
-                        <?php else: ?>
-                            <?= couverture($l['image'], $l['titre']) ?>
-                        <?php endif; ?>
+                        <?= couverture($l['image'], $l['titre']) ?>
                         <h3><?= h($l['titre']) ?></h3>
                         <small><?= h($l['auteur']) ?></small>
                         <div class="bas">
@@ -103,7 +99,11 @@ entete('Catalogue', $accueil ? 'accueil' : 'catalogue');
                             <small><?= (int) $l['stock'] > 0 ? 'En stock : ' . (int) $l['stock'] : 'Rupture' ?></small>
                         </div>
                         <?php if ($role === 'client' && (int) $l['stock'] > 0): ?>
-                            <a class="bouton" href="paiement.php?livre=<?= (int) $l['id_produit'] ?>">Acheter</a>
+                            <form method="post" action="panier.php">
+                                <?= champCsrf() ?>
+                                <input type="hidden" name="id_produit" value="<?= (int) $l['id_produit'] ?>">
+                                <button type="submit" name="ajouter" value="1" class="bouton">Ajouter au panier</button>
+                            </form>
                         <?php elseif ($role === 'client'): ?>
                             <span class="bouton inactif">Indisponible</span>
                         <?php elseif ($role === null): ?>
@@ -121,7 +121,7 @@ entete('Catalogue', $accueil ? 'accueil' : 'catalogue');
                 <div class="sombre">
                     <h3><?= icone('personne') ?> Mon compte</h3>
                     <p>Bonjour <?= h($_SESSION['prenom'] ?? '') ?>.</p>
-                    <a class="bouton" href="commande.php">Passer une commande</a>
+                    <a class="bouton" href="panier.php">Voir mon panier</a>
                 </div>
                 <div>
                     <h3><?= icone('camion') ?> Mes commandes</h3>

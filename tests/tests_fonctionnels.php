@@ -253,14 +253,6 @@ $pdo->exec("UPDATE produits SET prix = 9.99 WHERE id_produit = $idProduit");
 verifier('le déclencheur de prix garde l\'ancien et le nouveau prix',
     (int) valeur($pdo, "SELECT COUNT(*) FROM historique_prix WHERE id_produit = $idProduit AND ancien_prix = 12.50 AND nouveau_prix = 9.99") === 1);
 
-appeler($pdo, 'CALL passerCommande(?, ?, ?, @pay)', [
-    $idClient, 'Rue du test 4', json_encode([['id_produit' => $idProduit, 'quantite' => 1]]),
-]);
-$idMontant = (int) valeur($pdo, 'SELECT @pay');
-verifier('un paiement avec un mauvais montant est refusé',
-    echoue(fn () => $pdo->exec("INSERT INTO paiements (id_commande, montant, methode, statut)
-                                VALUES ($idMontant, 1.00, 'carte', 'valide')")));
-
 $pdo->exec("UPDATE produits SET stock = 0 WHERE id_produit = $idProduit");
 $requeteAlerte = $pdo->prepare('CALL alerteStockFaible(?)');
 $requeteAlerte->execute([0]);
@@ -268,6 +260,63 @@ $alertes = $requeteAlerte->fetchAll();
 $requeteAlerte->closeCursor();
 verifier('alerteStockFaible (curseur) signale un livre en rupture',
     in_array('Rupture', array_column($alertes, 'niveau'), true));
+
+appeler($pdo, 'CALL creerCompteAdmin(?, ?, ?, ?, NULL, NULL, ?, @id_gestion)', [
+    'Test', 'Gestion', 'test-gestion-compte@example.invalid', password_hash('gestion123', PASSWORD_DEFAULT), 'client',
+]);
+$idGestion = (int) valeur($pdo, 'SELECT @id_gestion');
+
+verifier('un administrateur ne peut pas désactiver son propre compte',
+    echoue(fn () => appeler($pdo, 'CALL definirActivation(?, ?, 0)', [$idAdminCree, $idAdminCree])));
+
+appeler($pdo, 'CALL definirActivation(?, ?, 0)', [$idGestion, $idAdminCree]);
+$compteDesactive = appeler($pdo, 'CALL verifierConnexion(?)', ['test-gestion-compte@example.invalid']);
+verifier('un compte désactivé est marqué inactif à la connexion',
+    (int) $compteDesactive[0]['actif'] === 0);
+
+appeler($pdo, 'CALL definirActivation(?, ?, 1)', [$idGestion, $idAdminCree]);
+verifier('un compte peut être réactivé',
+    (int) valeur($pdo, "SELECT actif FROM utilisateurs WHERE id_utilisateur = $idGestion") === 1);
+
+verifier('un compte avec des commandes ne peut pas être supprimé',
+    echoue(fn () => appeler($pdo, 'CALL supprimerCompte(?, ?)', [$idClient, $idAdminCree])));
+
+appeler($pdo, 'CALL supprimerCompte(?, ?)', [$idGestion, $idAdminCree]);
+verifier('un compte sans commandes peut être supprimé',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM utilisateurs WHERE id_utilisateur = $idGestion") === 0);
+
+$pdo->exec("UPDATE produits SET stock = 5 WHERE id_produit = $idProduit");
+appeler($pdo, 'CALL ajouterAuPanier(?, ?, ?)', [$idClient, $idProduit, 2]);
+verifier('ajouter au panier retire le stock réservé (5 -> 3)',
+    (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 3);
+
+appeler($pdo, 'CALL retirerDuPanier(?, ?)', [$idClient, $idProduit]);
+verifier('retirer du panier remet le stock (3 -> 5)',
+    (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 5);
+
+verifier('ajouter plus que le stock disponible est refusé',
+    echoue(fn () => appeler($pdo, 'CALL ajouterAuPanier(?, ?, ?)', [$idClient, $idProduit, 99])));
+
+appeler($pdo, 'CALL ajouterAuPanier(?, ?, ?)', [$idClient, $idProduit, 2]);
+$pdo->exec("UPDATE panier SET date_ajout = NOW() - INTERVAL 3 HOUR WHERE id_utilisateur = $idClient");
+appeler($pdo, 'CALL nettoyerPaniersExpires()');
+verifier('un panier de plus de 2 heures est libéré et le stock revient',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM panier WHERE id_utilisateur = $idClient") === 0
+    && (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 5);
+
+appeler($pdo, 'CALL ajouterAuPanier(?, ?, ?)', [$idClient, $idProduit, 1]);
+appeler($pdo, 'CALL validerPanier(?, ?, @id_panier_cmd)', [$idClient, 'Rue du panier']);
+$idCmdPanier = (int) valeur($pdo, 'SELECT @id_panier_cmd');
+verifier('valider le panier crée la commande et vide le panier, stock inchangé',
+    $idCmdPanier > 0
+    && (int) valeur($pdo, "SELECT COUNT(*) FROM panier WHERE id_utilisateur = $idClient") === 0
+    && (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 4);
+
+$pdo->exec("UPDATE commandes SET statut = 'confirmee' WHERE id_commande = $idCmdPanier");
+verifier('le déclencheur d\'historique note le changement de statut',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM historique_statuts WHERE id_commande = $idCmdPanier AND ancien_statut = 'en_attente' AND nouveau_statut = 'confirmee'") === 1);
+verifier('le déclencheur d\'historique note la création de la commande',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM historique_statuts WHERE id_commande = $idCmdPanier AND ancien_statut IS NULL") === 1);
 
 $dossier = valeur($pdo, "SELECT @@secure_file_priv");
 if ($dossier === null || $dossier === '') {

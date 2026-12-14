@@ -74,6 +74,31 @@ function exigerClient(): void
     }
 }
 
+function flash(string $cle, ?string $valeur = null): ?string
+{
+    if ($valeur !== null) {
+        $_SESSION['flash'][$cle] = $valeur;
+
+        return null;
+    }
+    $lu = $_SESSION['flash'][$cle] ?? null;
+    unset($_SESSION['flash'][$cle]);
+
+    return $lu;
+}
+
+function catalogueActif(PDO $pdo): array
+{
+    $lignes = $pdo->query('SELECT id_produit, titre, auteur, prix, stock, image FROM v_catalogue')->fetchAll();
+
+    return array_column($lignes, null, 'id_produit');
+}
+
+function panierDetails(PDO $pdo): array
+{
+    return appeler($pdo, 'CALL lirePanier(?)', [$_SESSION['id_utilisateur']]);
+}
+
 function jetonCsrf(): string
 {
     if (!isset($_SESSION['csrf'])) {

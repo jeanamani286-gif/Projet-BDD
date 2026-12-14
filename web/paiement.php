@@ -22,29 +22,20 @@ session_start();
 exigerClient();
 
 $pdo = connexion();
-$erreur = null;
-$catalogue = array_column($pdo->query('SELECT id_produit, titre, auteur, prix, stock, image FROM v_catalogue')->fetchAll(), null, 'id_produit');
+$lignes = panierDetails($pdo);
 
-$quantites = $_POST['quantite'] ?? [(int) filter_input(INPUT_GET, 'livre', FILTER_VALIDATE_INT) => 1];
-$lignes = [];
-foreach (is_array($quantites) ? $quantites : [] as $id => $quantite) {
-    $quantite = filter_var($quantite, FILTER_VALIDATE_INT);
-    if (isset($catalogue[$id]) && $quantite > 0) {
-        $lignes[] = ['id_produit' => (int) $id, 'quantite' => $quantite];
-    }
-}
 if (count($lignes) === 0) {
-    rediriger('commande.php');
+    flash('erreur', 'Votre panier est vide.');
+    rediriger('panier.php');
 }
 
+$total = array_sum(array_column($lignes, 'sous_total'));
+$erreur = null;
 $adresse = trim($_POST['adresse_livraison'] ?? '');
 $titulaire = trim($_POST['titulaire'] ?? '');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifierCsrf();
-}
-
-if (isset($_POST['payer'])) {
     $numero = str_replace(' ', '', $_POST['numero'] ?? '');
     $expiration = trim($_POST['expiration'] ?? '');
 
@@ -60,11 +51,7 @@ if (isset($_POST['payer'])) {
         $erreur = 'Le code de sécurité doit contenir 3 chiffres.';
     } else {
         try {
-            appeler($pdo, 'CALL passerCommande(?, ?, ?, @id_commande)', [
-                $_SESSION['id_utilisateur'],
-                $adresse,
-                json_encode($lignes),
-            ]);
+            appeler($pdo, 'CALL validerPanier(?, ?, @id_commande)', [$_SESSION['id_utilisateur'], $adresse]);
             $idCommande = (int) $pdo->query('SELECT @id_commande')->fetchColumn();
             appeler($pdo, 'CALL enregistrerPaiement(?, ?)', [$idCommande, $_SESSION['id_utilisateur']]);
             rediriger('mes_commandes.php?payee=' . $idCommande);
@@ -74,7 +61,7 @@ if (isset($_POST['payer'])) {
     }
 }
 
-entete('Paiement', 'commande');
+entete('Paiement', 'panier');
 ?>
 <h1>Paiement</h1>
 
@@ -86,24 +73,24 @@ entete('Paiement', 'commande');
     <?= champCsrf() ?>
     <section class="carte-bloc">
         <h2>Votre commande</h2>
-        <?php foreach ($lignes as $ligne): ?>
-            <?php $l = $catalogue[$ligne['id_produit']]; ?>
+        <?php foreach ($lignes as $l): ?>
             <div class="article">
                 <?= couverture($l['image'], $l['titre']) ?>
                 <div>
                     <strong><?= h($l['titre']) ?></strong>
                     <small><?= h($l['auteur']) ?></small>
-                    <span><?= prix($l['prix']) ?></span>
+                    <span><?= prix($l['prix']) ?> × <?= (int) $l['quantite'] ?></span>
                 </div>
-                <input type="number" name="quantite[<?= $ligne['id_produit'] ?>]" min="1" max="<?= (int) $l['stock'] ?>"
-                       value="<?= $ligne['quantite'] ?>" data-prix="<?= h($l['prix']) ?>" aria-label="Quantité">
+                <strong><?= prix($l['sous_total']) ?></strong>
             </div>
         <?php endforeach; ?>
-        <p class="total">Total <strong id="total"></strong></p>
+        <p class="total">Total <strong><?= prix($total) ?></strong></p>
+        <p><a href="panier.php">Modifier le panier</a></p>
     </section>
 
     <section class="carte-bloc">
         <h2>Livraison et carte bancaire</h2>
+        <p class="avertissement">Paiement simulé : n'entrez pas une vraie carte. Carte de test : 4242 4242 4242 4242.</p>
         <label>Adresse de livraison <input type="text" name="adresse_livraison" maxlength="255" value="<?= h($adresse) ?>" required></label>
         <label>Nom sur la carte <input type="text" name="titulaire" maxlength="100" value="<?= h($titulaire) ?>" autocomplete="off" required></label>
         <label>Numéro de carte <input type="text" name="numero" inputmode="numeric" maxlength="23" placeholder="0000 0000 0000 0000" autocomplete="off" required></label>
@@ -114,15 +101,4 @@ entete('Paiement', 'commande');
         <button type="submit" name="payer" value="1" class="bouton">Payer</button>
     </section>
 </form>
-
-<script>
-const champs = document.querySelectorAll('[data-prix]');
-function calculer() {
-    let total = 0;
-    champs.forEach(c => total += c.dataset.prix * c.value);
-    document.getElementById('total').textContent = total.toFixed(2).replace('.', ',') + ' €';
-}
-champs.forEach(c => c.addEventListener('input', calculer));
-calculer();
-</script>
 <?php pied(); ?>

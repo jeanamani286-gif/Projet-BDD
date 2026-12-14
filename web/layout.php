@@ -11,8 +11,14 @@ function prix(string|float $montant): string
     return number_format((float) $montant, 2, ',', ' ') . ' €';
 }
 
+const AFFICHER_ICONES = true;
+
 function icone(string $nom): string
 {
+    if (!AFFICHER_ICONES) {
+        return '';
+    }
+
     $traits = [
         'accueil' => '<path d="M3 11 12 3l9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
         'livre' => '<path d="M12 6c-2-1.5-5-2-9-1v14c4-1 7-.5 9 1 2-1.5 5-2 9-1V5c-4-1-7-.5-9 1z"/><path d="M12 6v14"/>',
@@ -46,10 +52,12 @@ function iconeCategorie(string $categorie): string
     return icone($icones[$categorie] ?? 'livre');
 }
 
+const AFFICHER_IMAGES = True;
+
 function couverture(?string $image, string $titre): string
 {
     $html = '<div class="couverture"><span>' . h($titre) . '</span>';
-    if ($image !== null && str_starts_with($image, 'https://')) {
+    if (AFFICHER_IMAGES && $image !== null && str_starts_with($image, 'https://')) {
         $html .= '<img src="' . h($image) . '" alt="' . h($titre) . '" onerror="this.remove()">';
     }
 
@@ -95,6 +103,7 @@ function entete(string $titre, string $page): void
             ['admin_produit.php', 'Ajouter un produit', 'admin_produit', 'plus'],
             ['admin_livraisons.php', 'Livraisons', 'admin_livraisons', 'camion'],
             ['admin_comptes.php', 'Comptes', 'admin_comptes', 'personne'],
+            ['admin_journal.php', 'Journal', 'admin_journal', 'liste'],
         ];
     } else {
         $liens = [
@@ -102,7 +111,7 @@ function entete(string $titre, string $page): void
             ['catalogue.php?vue=tout', 'Catalogue', 'catalogue', 'livre'],
         ];
         if ($connecte) {
-            $liens[] = ['commande.php', 'Passer une commande', 'commande', 'panier'];
+            $liens[] = ['panier.php', 'Mon panier', 'panier', 'panier'];
             $liens[] = ['mes_commandes.php', 'Mes commandes', 'mes_commandes', 'liste'];
         }
     }
