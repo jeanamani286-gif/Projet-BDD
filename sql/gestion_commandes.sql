@@ -141,6 +141,19 @@ CREATE TABLE reinitialisations (
         ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE = InnoDB;
 
+-- Historique des changements de prix (rempli par un déclencheur)
+CREATE TABLE historique_prix (
+    id_historique   INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    id_produit      INT UNSIGNED NOT NULL,
+    ancien_prix     DECIMAL(10,2) NOT NULL,
+    nouveau_prix    DECIMAL(10,2) NOT NULL,
+    date_changement DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id_historique),
+    CONSTRAINT fk_historique_produit
+        FOREIGN KEY (id_produit) REFERENCES produits (id_produit)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE = InnoDB;
+
 -- Catégories de départ
 INSERT INTO categories (nom, description) VALUES
     ('Roman', 'Romans de tous genres'),
@@ -511,6 +524,42 @@ BEGIN
     COMMIT;
 END$$
 
+-- Paiement simulé : aucune donnée de carte n'est enregistrée dans la base
+CREATE PROCEDURE enregistrerPaiement(
+    IN p_id_commande    INT UNSIGNED,
+    IN p_id_utilisateur INT UNSIGNED
+)
+BEGIN
+    DECLARE v_montant DECIMAL(10,2) DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    SELECT montant_total INTO v_montant
+      FROM commandes
+     WHERE id_commande = p_id_commande
+       AND id_utilisateur = p_id_utilisateur
+       AND statut = 'en_attente'
+       FOR UPDATE;
+
+    IF v_montant IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Commande introuvable ou déjà payée';
+    END IF;
+
+    INSERT INTO paiements (id_commande, montant, methode, statut)
+    VALUES (p_id_commande, v_montant, 'carte', 'valide');
+
+    UPDATE commandes SET statut = 'confirmee' WHERE id_commande = p_id_commande;
+
+    COMMIT;
+END$$
+
 -- Liste les commandes d'un client, avec sa livraison si elle existe
 CREATE PROCEDURE mesCommandes(IN p_id_utilisateur INT UNSIGNED)
 BEGIN
@@ -568,6 +617,48 @@ BEGIN
     END IF;
 
     COMMIT;
+END$$
+
+-- Curseur : liste les livres actifs dont le stock est au seuil ou en dessous
+CREATE PROCEDURE alerteStockFaible(IN p_seuil INT)
+BEGIN
+    DECLARE v_fin INT DEFAULT 0;
+    DECLARE v_titre VARCHAR(255);
+    DECLARE v_stock INT;
+
+    DECLARE cur_alertes CURSOR FOR
+        SELECT titre, stock
+          FROM produits
+         WHERE actif = 1 AND stock <= p_seuil
+         ORDER BY stock, titre;
+
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_fin = 1;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_alerte;
+    CREATE TEMPORARY TABLE tmp_alerte (
+        titre  VARCHAR(255),
+        stock  INT,
+        niveau VARCHAR(20)
+    );
+
+    OPEN cur_alertes;
+
+    boucle: LOOP
+        FETCH cur_alertes INTO v_titre, v_stock;
+
+        IF v_fin = 1 THEN
+            LEAVE boucle;
+        END IF;
+
+        INSERT INTO tmp_alerte (titre, stock, niveau)
+        VALUES (v_titre, v_stock, IF(v_stock = 0, 'Rupture', 'Stock faible'));
+    END LOOP boucle;
+
+    CLOSE cur_alertes;
+
+    SELECT titre, stock, niveau FROM tmp_alerte;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_alerte;
 END$$
 
 -- Export CSV des lignes de commandes sur une période.
@@ -672,6 +763,34 @@ BEGIN
     END IF;
 END$$
 
+-- Quand le prix d'un livre change, on garde l'ancien et le nouveau prix
+CREATE TRIGGER trg_produits_historique_prix
+AFTER UPDATE ON produits
+FOR EACH ROW
+BEGIN
+    IF NEW.prix <> OLD.prix THEN
+        INSERT INTO historique_prix (id_produit, ancien_prix, nouveau_prix)
+        VALUES (NEW.id_produit, OLD.prix, NEW.prix);
+    END IF;
+END$$
+
+-- Un paiement doit avoir exactement le montant de la commande
+CREATE TRIGGER trg_paiements_montant_verif
+BEFORE INSERT ON paiements
+FOR EACH ROW
+BEGIN
+    DECLARE v_total DECIMAL(10,2) DEFAULT NULL;
+
+    SELECT montant_total INTO v_total
+      FROM commandes
+     WHERE id_commande = NEW.id_commande;
+
+    IF v_total IS NULL OR v_total <> NEW.montant THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Le montant du paiement ne correspond pas à la commande';
+    END IF;
+END$$
+
 DELIMITER ;
 
 -- 4. Vues
@@ -722,6 +841,7 @@ GRANT EXECUTE ON PROCEDURE gestion_commandes.verifierConnexion TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.creerCompte TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.mesCommandes TO role_client;
 GRANT EXECUTE ON FUNCTION gestion_commandes.totalCommande TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.enregistrerPaiement TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.demanderReinitialisation TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.reinitialiserMotDePasse TO role_client;
 

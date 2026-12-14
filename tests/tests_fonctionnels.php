@@ -228,6 +228,47 @@ $pdo->exec("UPDATE reinitialisations SET expire_le = NOW() - INTERVAL 1 MINUTE W
 verifier('un jeton expiré est refusé',
     echoue(fn () => appeler($pdo, 'CALL reinitialiserMotDePasse(?, ?)', [$jetonTest, 'hash'])));
 
+appeler($pdo, 'CALL passerCommande(?, ?, ?, @paye)', [
+    $idClient, 'Rue du test 3', json_encode([['id_produit' => $idProduit, 'quantite' => 1]]),
+]);
+$idPayee = (int) valeur($pdo, 'SELECT @paye');
+
+verifier('enregistrerPaiement refuse la commande d\'un autre utilisateur',
+    echoue(fn () => appeler($pdo, 'CALL enregistrerPaiement(?, ?)', [$idPayee, $idAdminCree])));
+
+appeler($pdo, 'CALL enregistrerPaiement(?, ?)', [$idPayee, $idClient]);
+verifier('enregistrerPaiement valide le paiement et confirme la commande',
+    valeur($pdo, "SELECT statut FROM paiements WHERE id_commande = $idPayee") === 'valide'
+    && valeur($pdo, "SELECT statut FROM commandes WHERE id_commande = $idPayee") === 'confirmee');
+
+verifier('une commande ne peut pas être payée deux fois',
+    echoue(fn () => appeler($pdo, 'CALL enregistrerPaiement(?, ?)', [$idPayee, $idClient])));
+
+verifier('role_client peut exécuter enregistrerPaiement',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM mysql.procs_priv
+                        WHERE Db = 'gestion_commandes' AND Routine_name = 'enregistrerpaiement'
+                          AND User = 'role_client'") === 1);
+
+$pdo->exec("UPDATE produits SET prix = 9.99 WHERE id_produit = $idProduit");
+verifier('le déclencheur de prix garde l\'ancien et le nouveau prix',
+    (int) valeur($pdo, "SELECT COUNT(*) FROM historique_prix WHERE id_produit = $idProduit AND ancien_prix = 12.50 AND nouveau_prix = 9.99") === 1);
+
+appeler($pdo, 'CALL passerCommande(?, ?, ?, @pay)', [
+    $idClient, 'Rue du test 4', json_encode([['id_produit' => $idProduit, 'quantite' => 1]]),
+]);
+$idMontant = (int) valeur($pdo, 'SELECT @pay');
+verifier('un paiement avec un mauvais montant est refusé',
+    echoue(fn () => $pdo->exec("INSERT INTO paiements (id_commande, montant, methode, statut)
+                                VALUES ($idMontant, 1.00, 'carte', 'valide')")));
+
+$pdo->exec("UPDATE produits SET stock = 0 WHERE id_produit = $idProduit");
+$requeteAlerte = $pdo->prepare('CALL alerteStockFaible(?)');
+$requeteAlerte->execute([0]);
+$alertes = $requeteAlerte->fetchAll();
+$requeteAlerte->closeCursor();
+verifier('alerteStockFaible (curseur) signale un livre en rupture',
+    in_array('Rupture', array_column($alertes, 'niveau'), true));
+
 $dossier = valeur($pdo, "SELECT @@secure_file_priv");
 if ($dossier === null || $dossier === '') {
     echo "[SKIP]   export CSV : secure_file_priv n'autorise pas l'écriture\n";

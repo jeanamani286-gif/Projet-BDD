@@ -13,6 +13,10 @@ entete('Mes commandes', 'mes_commandes');
 ?>
 <h1>Mes commandes</h1>
 
+<?php if (filter_input(INPUT_GET, 'payee', FILTER_VALIDATE_INT)): ?>
+    <p class="message">Paiement accepté, commande n° <?= (int) $_GET['payee'] ?> enregistrée.</p>
+<?php endif; ?>
+
 <?php if (count($commandes) === 0): ?>
     <p>Vous n'avez pas encore passé de commande.</p>
 <?php else: ?>

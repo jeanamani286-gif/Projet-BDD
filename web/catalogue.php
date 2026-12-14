@@ -91,7 +91,11 @@ entete('Catalogue', $accueil ? 'accueil' : 'catalogue');
             <div class="grille">
                 <?php foreach ($livres as $l): ?>
                     <article class="livre">
-                        <?= couverture($l['image'], $l['titre']) ?>
+                        <?php if ($role === 'client' && (int) $l['stock'] > 0): ?>
+                            <a href="paiement.php?livre=<?= (int) $l['id_produit'] ?>" title="Acheter ce livre"><?= couverture($l['image'], $l['titre']) ?></a>
+                        <?php else: ?>
+                            <?= couverture($l['image'], $l['titre']) ?>
+                        <?php endif; ?>
                         <h3><?= h($l['titre']) ?></h3>
                         <small><?= h($l['auteur']) ?></small>
                         <div class="bas">
@@ -99,7 +103,7 @@ entete('Catalogue', $accueil ? 'accueil' : 'catalogue');
                             <small><?= (int) $l['stock'] > 0 ? 'En stock : ' . (int) $l['stock'] : 'Rupture' ?></small>
                         </div>
                         <?php if ($role === 'client' && (int) $l['stock'] > 0): ?>
-                            <a class="bouton" href="commande.php?livre=<?= (int) $l['id_produit'] ?>">Commander</a>
+                            <a class="bouton" href="paiement.php?livre=<?= (int) $l['id_produit'] ?>">Acheter</a>
                         <?php elseif ($role === 'client'): ?>
                             <span class="bouton inactif">Indisponible</span>
                         <?php elseif ($role === null): ?>

@@ -14,6 +14,8 @@ $tuiles = [
     ['personne', 'Comptes', 'Créer et consulter les comptes', 'admin_comptes.php', 'Gérer les comptes'],
 ];
 
+$alertes = appeler(connexion('admin'), 'CALL alerteStockFaible(?)', [3]);
+
 entete('Tableau de bord', 'admin_accueil');
 ?>
 <section class="heros">
@@ -34,4 +36,19 @@ entete('Tableau de bord', 'admin_accueil');
         </div>
     <?php endforeach; ?>
 </div>
+<h2 class="titre-section">Alertes de stock</h2>
+<?php if (count($alertes) === 0): ?>
+    <p>Aucun livre en rupture ou en stock faible.</p>
+<?php else: ?>
+    <table>
+        <tr><th>Livre</th><th>Stock</th><th>Niveau</th></tr>
+        <?php foreach ($alertes as $a): ?>
+            <tr>
+                <td><?= h($a['titre']) ?></td>
+                <td><?= (int) $a['stock'] ?></td>
+                <td><span class="badge <?= $a['niveau'] === 'Rupture' ? 'annulee' : 'en_attente' ?>"><?= h($a['niveau']) ?></span></td>
+            </tr>
+        <?php endforeach; ?>
+    </table>
+<?php endif; ?>
 <?php pied(); ?>

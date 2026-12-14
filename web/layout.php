@@ -74,7 +74,7 @@ function debutPage(string $titre, string $classe): void
     echo '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
     echo '<title>' . h($titre) . ' · eLibrairie</title>';
-    echo '<link rel="stylesheet" href="style.css?v=3"></head><body class="' . $classe . '">';
+    echo '<link rel="stylesheet" href="style.css?v=4"></head><body class="' . $classe . '">';
 }
 
 function marque(): string
