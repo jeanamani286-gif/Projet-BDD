@@ -130,6 +130,31 @@ CREATE TABLE livraisons (
         ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE = InnoDB;
 
+-- Demandes de mot de passe oublié (on ne garde que l'empreinte du jeton)
+CREATE TABLE reinitialisations (
+    jeton_hash     CHAR(64) NOT NULL,
+    id_utilisateur INT UNSIGNED NOT NULL,
+    expire_le      DATETIME NOT NULL,
+    PRIMARY KEY (jeton_hash),
+    CONSTRAINT fk_reinit_utilisateur
+        FOREIGN KEY (id_utilisateur) REFERENCES utilisateurs (id_utilisateur)
+        ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE = InnoDB;
+
+-- Catégories de départ
+INSERT INTO categories (nom, description) VALUES
+    ('Roman', 'Romans de tous genres'),
+    ('Manga', 'Mangas et séries japonaises'),
+    ('Fantasy', 'Univers imaginaires, magie et héros'),
+    ('Science-Fiction', 'Futurs, technologies et voyages dans l''espace'),
+    ('Policier', 'Enquêtes, suspense et thrillers'),
+    ('Romance', 'Histoires d''amour'),
+    ('Jeunesse', 'Livres pour enfants et adolescents'),
+    ('Bande dessinée', 'Albums et BD'),
+    ('Classiques', 'Grands textes de la littérature'),
+    ('Scolaire', 'Manuels et ouvrages pour l''école et les études')
+ON DUPLICATE KEY UPDATE nom = nom;
+
 -- 2. Fonctions et procédures
 
 DELIMITER $$
@@ -386,13 +411,104 @@ BEGIN
     SET p_id_utilisateur = LAST_INSERT_ID();
 END$$
 
+-- Création d'un compte avec le rôle choisi. Réservée aux administrateurs :
+-- le client n'a pas le droit d'exécuter cette procédure.
+CREATE PROCEDURE creerCompteAdmin(
+    IN  p_nom          VARCHAR(100),
+    IN  p_prenom       VARCHAR(100),
+    IN  p_email        VARCHAR(255),
+    IN  p_mot_de_passe VARCHAR(255),
+    IN  p_telephone    VARCHAR(20),
+    IN  p_adresse      VARCHAR(255),
+    IN  p_role         VARCHAR(10),
+    OUT p_id_utilisateur INT UNSIGNED
+)
+BEGIN
+    IF p_role NOT IN ('client', 'admin') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Rôle inconnu';
+    END IF;
+
+    IF p_nom IS NULL OR p_nom = '' OR p_prenom IS NULL OR p_prenom = '' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Le nom et le prénom sont obligatoires';
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM utilisateurs WHERE email = p_email) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Cet email est déjà utilisé';
+    END IF;
+
+    INSERT INTO utilisateurs (nom, prenom, email, mot_de_passe, telephone, adresse, role)
+    VALUES (p_nom, p_prenom, p_email, p_mot_de_passe, p_telephone, p_adresse, p_role);
+
+    SET p_id_utilisateur = LAST_INSERT_ID();
+END$$
+
 -- Connexion : renvoie le compte correspondant à un email
 -- (le client n'a pas accès à la table utilisateurs, il passe par ici)
 CREATE PROCEDURE verifierConnexion(IN p_email VARCHAR(255))
 BEGIN
-    SELECT id_utilisateur, mot_de_passe, role, actif
+    SELECT id_utilisateur, nom, prenom, mot_de_passe, role, actif
       FROM utilisateurs
      WHERE email = p_email;
+END$$
+
+-- Mot de passe oublié : enregistre un jeton valable 30 minutes
+CREATE PROCEDURE demanderReinitialisation(
+    IN  p_email      VARCHAR(255),
+    IN  p_jeton_hash CHAR(64),
+    OUT p_trouve     TINYINT
+)
+BEGIN
+    DECLARE v_id INT UNSIGNED DEFAULT NULL;
+
+    SELECT id_utilisateur INTO v_id
+      FROM utilisateurs
+     WHERE email = p_email AND actif = 1;
+
+    SET p_trouve = 0;
+
+    IF v_id IS NOT NULL THEN
+        DELETE FROM reinitialisations WHERE id_utilisateur = v_id;
+
+        INSERT INTO reinitialisations (jeton_hash, id_utilisateur, expire_le)
+        VALUES (p_jeton_hash, v_id, NOW() + INTERVAL 30 MINUTE);
+
+        SET p_trouve = 1;
+    END IF;
+END$$
+
+-- Change le mot de passe si le jeton est encore valable (il ne sert qu'une fois)
+CREATE PROCEDURE reinitialiserMotDePasse(
+    IN p_jeton_hash   CHAR(64),
+    IN p_mot_de_passe VARCHAR(255)
+)
+BEGIN
+    DECLARE v_id INT UNSIGNED DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    SELECT id_utilisateur INTO v_id
+      FROM reinitialisations
+     WHERE jeton_hash = p_jeton_hash AND expire_le > NOW()
+       FOR UPDATE;
+
+    IF v_id IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Lien invalide ou expiré';
+    END IF;
+
+    UPDATE utilisateurs SET mot_de_passe = p_mot_de_passe WHERE id_utilisateur = v_id;
+    DELETE FROM reinitialisations WHERE id_utilisateur = v_id;
+
+    COMMIT;
 END$$
 
 -- Liste les commandes d'un client, avec sa livraison si elle existe
@@ -606,6 +722,8 @@ GRANT EXECUTE ON PROCEDURE gestion_commandes.verifierConnexion TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.creerCompte TO role_client;
 GRANT EXECUTE ON PROCEDURE gestion_commandes.mesCommandes TO role_client;
 GRANT EXECUTE ON FUNCTION gestion_commandes.totalCommande TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.demanderReinitialisation TO role_client;
+GRANT EXECUTE ON PROCEDURE gestion_commandes.reinitialiserMotDePasse TO role_client;
 
 -- Comptes de connexion (changer les mots de passe avant utilisation)
 CREATE USER 'admin_shop'@'localhost' IDENTIFIED BY 'CHANGE_MOI_ADMIN';
@@ -618,3 +736,75 @@ SET DEFAULT ROLE ALL TO 'admin_shop'@'localhost', 'client_shop'@'localhost';
 
 -- Compte de sauvegarde : lecture seule, utilisé par scripts/sauvegarde.ps1
 GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES ON gestion_commandes.* TO 'backup_shop'@'localhost';
+
+-- Livres de démonstration (ISBN fictifs) : trois par catégorie
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Roman'), '9782000000001', 'Le Rouge et le Noir', 'Stendhal', NULL, NULL, 8.50, 12, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Roman'), '9782000000002', 'Madame Bovary', 'Gustave Flaubert', NULL, NULL, 7.90, 9, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Roman'), '9782000000003', 'Les Misérables', 'Victor Hugo', NULL, NULL, 14.00, 5, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Manga'), '9782000000004', 'One Piece, tome 1', 'Eiichiro Oda', NULL, NULL, 7.20, 15, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Manga'), '9782000000005', 'Naruto, tome 1', 'Masashi Kishimoto', NULL, NULL, 7.20, 10, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Manga'), '9782000000006', 'Death Note, tome 1', 'Tsugumi Ohba', NULL, NULL, 7.50, 8, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Fantasy'), '9782000000007', 'Le Seigneur des anneaux', 'J.R.R. Tolkien', NULL, NULL, 22.00, 6, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Fantasy'), '9782000000008', 'Le Hobbit', 'J.R.R. Tolkien', NULL, NULL, 9.90, 11, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Fantasy'), '9782000000009', 'Le Trône de fer, tome 1', 'George R.R. Martin', NULL, NULL, 10.50, 4, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Science-Fiction'), '9782000000010', 'Fondation', 'Isaac Asimov', NULL, NULL, 9.00, 7, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Science-Fiction'), '9782000000011', 'Le Meilleur des mondes', 'Aldous Huxley', NULL, NULL, 8.00, 10, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Science-Fiction'), '9782000000012', 'Ubik', 'Philip K. Dick', NULL, NULL, 8.90, 3, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Policier'), '9782000000013', 'Ils étaient dix', 'Agatha Christie', NULL, NULL, 7.80, 9, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Policier'), '9782000000014', 'Le Chien des Baskerville', 'Arthur Conan Doyle', NULL, NULL, 6.50, 12, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Policier'), '9782000000015', 'Millénium, tome 1', 'Stieg Larsson', NULL, NULL, 9.90, 5, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Romance'), '9782000000016', 'Orgueil et Préjugés', 'Jane Austen', NULL, NULL, 6.90, 10, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Romance'), '9782000000017', 'Les Hauts de Hurlevent', 'Emily Brontë', NULL, NULL, 7.40, 6, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Romance'), '9782000000018', 'Autant en emporte le vent', 'Margaret Mitchell', NULL, NULL, 12.00, 4, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Jeunesse'), '9782000000019', 'Matilda', 'Roald Dahl', NULL, NULL, 7.50, 8, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Jeunesse'), '9782000000020', 'Charlie et la chocolaterie', 'Roald Dahl', NULL, NULL, 7.50, 6, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Jeunesse'), '9782000000021', 'Le Club des cinq, tome 1', 'Enid Blyton', NULL, NULL, 6.00, 9, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Bande dessinée'), '9782000000022', 'Astérix le Gaulois', 'René Goscinny et Albert Uderzo', NULL, NULL, 9.50, 14, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Bande dessinée'), '9782000000023', 'Tintin, Le Lotus bleu', 'Hergé', NULL, NULL, 11.00, 6, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Bande dessinée'), '9782000000024', 'Blake et Mortimer, Le Secret de l''Espadon', 'Edgar P. Jacobs', NULL, NULL, 12.50, 4, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Classiques'), '9782000000025', 'Candide', 'Voltaire', NULL, NULL, 4.50, 12, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Classiques'), '9782000000026', 'Germinal', 'Émile Zola', NULL, NULL, 8.90, 5, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Classiques'), '9782000000027', 'Le Comte de Monte-Cristo', 'Alexandre Dumas', NULL, NULL, 16.00, 3, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Scolaire'), '9782000000028', 'Les Fleurs du mal', 'Charles Baudelaire', NULL, NULL, 5.90, 20, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Scolaire'), '9782000000029', 'La conjugaison pour tous', 'Bescherelle', NULL, NULL, 14.50, 10, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Scolaire'), '9782000000030', 'Antigone', 'Jean Anouilh', NULL, NULL, 19.90, 7, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Science-Fiction'), '9780000000001', 'Dune', 'Frank Herbert', NULL, NULL, 12.90, 8, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Fantasy'), '9780000000002', 'Harry Potter', 'J.K. Rowling', NULL, NULL, 9.50, 5, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Jeunesse'), '9780000000003', 'Le Petit Prince', 'Antoine de Saint-Exupéry', NULL, NULL, 7.00, 6, NULL, @p);
+CALL ajouterProduit((SELECT id_categorie FROM categories WHERE nom = 'Science-Fiction'), '9780000000004', '1984', 'George Orwell', NULL, NULL, 8.40, 3, NULL, @p);
+
+-- Couvertures (images affichées depuis Open Library)
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/11481354-L.jpg' WHERE isbn = '9780000000001';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/15155833-L.jpg' WHERE isbn = '9780000000002';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/10708272-L.jpg' WHERE isbn = '9780000000003';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/isbn/9780141036144-L.jpg' WHERE isbn = '9780000000004';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/8231413-L.jpg' WHERE isbn = '9782000000001';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/12993424-L.jpg' WHERE isbn = '9782000000002';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/14832159-L.jpg' WHERE isbn = '9782000000003';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/1020563-L.jpg' WHERE isbn = '9782000000004';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/1020779-L.jpg' WHERE isbn = '9782000000005';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/1041608-L.jpg' WHERE isbn = '9782000000006';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/14637500-L.jpg' WHERE isbn = '9782000000007';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/14627509-L.jpg' WHERE isbn = '9782000000008';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/7397050-L.jpg' WHERE isbn = '9782000000009';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/14612610-L.jpg' WHERE isbn = '9782000000010';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/9382676-L.jpg' WHERE isbn = '9782000000011';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/5018327-L.jpg' WHERE isbn = '9782000000012';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/10581983-L.jpg' WHERE isbn = '9782000000013';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/8063264-L.jpg' WHERE isbn = '9782000000014';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/10779429-L.jpg' WHERE isbn = '9782000000015';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/15092533-L.jpg' WHERE isbn = '9782000000016';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/12818862-L.jpg' WHERE isbn = '9782000000017';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/12504470-L.jpg' WHERE isbn = '9782000000018';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/12889769-L.jpg' WHERE isbn = '9782000000019';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/12459564-L.jpg' WHERE isbn = '9782000000020';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/14570937-L.jpg' WHERE isbn = '9782000000021';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/962725-L.jpg' WHERE isbn = '9782000000022';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/755245-L.jpg' WHERE isbn = '9782000000023';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/2183410-L.jpg' WHERE isbn = '9782000000024';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/15553688-L.jpg' WHERE isbn = '9782000000025';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/2132140-L.jpg' WHERE isbn = '9782000000026';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/15456851-L.jpg' WHERE isbn = '9782000000027';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/15156491-L.jpg' WHERE isbn = '9782000000028';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/15593003-L.jpg' WHERE isbn = '9782000000029';
+UPDATE produits SET image = 'https://covers.openlibrary.org/b/id/116843-L.jpg' WHERE isbn = '9782000000030';

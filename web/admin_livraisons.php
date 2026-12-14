@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/db.php';
+require __DIR__ . '/layout.php';
 
 session_start();
 exigerAdmin();
@@ -46,68 +47,62 @@ $commandes = $pdo->query(
       WHERE c.statut NOT IN ('annulee', 'livree')
       ORDER BY c.date_commande"
 )->fetchAll();
+
+entete('Gérer les livraisons', 'admin_livraisons');
 ?>
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-    <meta charset="utf-8">
-    <title>Gérer les livraisons</title>
-</head>
-<body>
-    <h1>Gérer les livraisons</h1>
+<h1>Gérer les livraisons</h1>
 
-    <?php if ($message): ?>
-        <p><?= htmlspecialchars($message) ?></p>
-    <?php endif; ?>
+<?php if ($message): ?>
+    <p class="message"><?= htmlspecialchars($message) ?></p>
+<?php endif; ?>
 
-    <?php if ($erreur): ?>
-        <p><?= htmlspecialchars($erreur) ?></p>
-    <?php endif; ?>
+<?php if ($erreur): ?>
+    <p class="erreur"><?= htmlspecialchars($erreur) ?></p>
+<?php endif; ?>
 
-    <?php if (count($commandes) === 0): ?>
-        <p>Aucune commande à traiter.</p>
-    <?php else: ?>
-        <table>
+<?php if (count($commandes) === 0): ?>
+    <p>Aucune commande à traiter.</p>
+<?php else: ?>
+    <table>
+        <tr>
+            <th>N°</th><th>Date</th><th>Adresse</th><th>Statut commande</th>
+            <th>Livraison</th><th>Transporteur</th><th>Numéro de suivi</th>
+        </tr>
+        <?php foreach ($commandes as $c): ?>
             <tr>
-                <th>N°</th><th>Date</th><th>Adresse</th><th>Statut commande</th>
-                <th>Livraison</th><th>Transporteur</th><th>Numéro de suivi</th>
+                <td><?= (int) $c['id_commande'] ?></td>
+                <td><?= htmlspecialchars($c['date_commande']) ?></td>
+                <td><?= htmlspecialchars($c['adresse_livraison']) ?></td>
+                <td><?= htmlspecialchars($c['statut']) ?></td>
+                <td><?= htmlspecialchars($c['statut_livraison'] ?? 'Pas encore préparée') ?></td>
+                <td><?= htmlspecialchars($c['transporteur'] ?? '') ?></td>
+                <td><?= htmlspecialchars($c['numero_suivi'] ?? '') ?></td>
             </tr>
-            <?php foreach ($commandes as $c): ?>
-                <tr>
-                    <td><?= (int) $c['id_commande'] ?></td>
-                    <td><?= htmlspecialchars($c['date_commande']) ?></td>
-                    <td><?= htmlspecialchars($c['adresse_livraison']) ?></td>
-                    <td><?= htmlspecialchars($c['statut']) ?></td>
-                    <td><?= htmlspecialchars($c['statut_livraison'] ?? 'Pas encore préparée') ?></td>
-                    <td><?= htmlspecialchars($c['transporteur'] ?? '') ?></td>
-                    <td><?= htmlspecialchars($c['numero_suivi'] ?? '') ?></td>
-                </tr>
-            <?php endforeach; ?>
-        </table>
+        <?php endforeach; ?>
+    </table>
 
-        <h2>Mettre à jour une livraison</h2>
-        <form method="post" action="admin_livraisons.php">
-            <?= champCsrf() ?>
-            <label>
-                Commande :
-                <select name="id_commande" required>
-                    <?php foreach ($commandes as $c): ?>
-                        <option value="<?= (int) $c['id_commande'] ?>">n° <?= (int) $c['id_commande'] ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </label>
-            <label>Transporteur : <input type="text" name="transporteur" maxlength="100"></label>
-            <label>Numéro de suivi : <input type="text" name="numero_suivi" maxlength="100"></label>
-            <label>
-                Statut :
-                <select name="statut" required>
-                    <?php foreach ($statutsLivraison as $s): ?>
-                        <option value="<?= $s ?>"><?= $s ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </label>
-            <button type="submit">Enregistrer</button>
-        </form>
-    <?php endif; ?>
-</body>
-</html>
+    <h2>Mettre à jour une livraison</h2>
+    <form method="post" action="admin_livraisons.php" class="carte">
+        <?= champCsrf() ?>
+        <label>
+            Commande
+            <select name="id_commande" required>
+                <?php foreach ($commandes as $c): ?>
+                    <option value="<?= (int) $c['id_commande'] ?>">n° <?= (int) $c['id_commande'] ?></option>
+                <?php endforeach; ?>
+            </select>
+        </label>
+        <label>Transporteur <input type="text" name="transporteur" maxlength="100"></label>
+        <label>Numéro de suivi <input type="text" name="numero_suivi" maxlength="100"></label>
+        <label>
+            Statut
+            <select name="statut" required>
+                <?php foreach ($statutsLivraison as $s): ?>
+                    <option value="<?= $s ?>"><?= $s ?></option>
+                <?php endforeach; ?>
+            </select>
+        </label>
+        <button type="submit" class="bouton">Enregistrer</button>
+    </form>
+<?php endif; ?>
+<?php pied(); ?>

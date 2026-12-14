@@ -2,18 +2,16 @@
 declare(strict_types=1);
 
 require __DIR__ . '/db.php';
+require __DIR__ . '/layout.php';
 
 session_start();
+exigerClient();
 
-$idUtilisateur = $_SESSION['id_utilisateur'] ?? null;
 $message = null;
 $erreur = null;
-
 $pdo = connexion();
 
-if ($idUtilisateur === null) {
-    $erreur = 'Vous devez être connecté pour passer une commande.';
-} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifierCsrf();
     $adresse = trim($_POST['adresse_livraison'] ?? '');
 
@@ -33,7 +31,7 @@ if ($idUtilisateur === null) {
     } else {
         try {
             appeler($pdo, 'CALL passerCommande(?, ?, ?, @id_commande)', [
-                $idUtilisateur,
+                $_SESSION['id_utilisateur'],
                 $adresse,
                 json_encode($lignes),
             ]);
@@ -45,54 +43,44 @@ if ($idUtilisateur === null) {
     }
 }
 
-$produits = [];
-if ($idUtilisateur !== null) {
-    $produits = $pdo->query('SELECT id_produit, titre, auteur, prix, stock FROM v_catalogue ORDER BY titre')->fetchAll();
-}
+$choisi = filter_input(INPUT_GET, 'livre', FILTER_VALIDATE_INT) ?: 0;
+$stmt = $pdo->prepare('SELECT id_produit, titre, auteur, prix, stock, image FROM v_catalogue WHERE stock > 0 ORDER BY id_produit <> ?, titre');
+$stmt->execute([$choisi]);
+$livres = $stmt->fetchAll();
+
+entete('Passer une commande', 'commande');
 ?>
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-    <meta charset="utf-8">
-    <title>Passer une commande</title>
-</head>
-<body>
-    <h1>Passer une commande</h1>
+<h1>Passer une commande</h1>
 
-    <?php if ($message): ?>
-        <p><?= htmlspecialchars($message) ?></p>
-    <?php endif; ?>
+<?php if ($message): ?>
+    <p class="message"><?= h($message) ?> <a href="mes_commandes.php">Voir mes commandes</a></p>
+<?php endif; ?>
+<?php if ($erreur): ?>
+    <p class="erreur"><?= h($erreur) ?></p>
+<?php endif; ?>
 
-    <?php if ($erreur): ?>
-        <p><?= htmlspecialchars($erreur) ?></p>
-    <?php endif; ?>
+<form method="post" action="commande.php" class="carte large">
+    <?= champCsrf() ?>
+    <label>Adresse de livraison <input type="text" name="adresse_livraison" maxlength="255" required></label>
 
-    <?php if ($idUtilisateur !== null): ?>
-        <form method="post" action="commande.php">
-            <?= champCsrf() ?>
-            <label>
-                Adresse de livraison :
-                <input type="text" name="adresse_livraison" maxlength="255" required>
-            </label>
+    <table>
+        <tr><th></th><th>Livre</th><th>Auteur</th><th>Prix</th><th>Stock</th><th>Quantité</th></tr>
+        <?php foreach ($livres as $l): ?>
+            <tr class="<?= (int) $l['id_produit'] === $choisi ? 'choisi' : '' ?>">
+                <td class="vignette"><?= couverture($l['image'], $l['titre']) ?></td>
+                <td><?= h($l['titre']) ?></td>
+                <td><?= h($l['auteur']) ?></td>
+                <td><?= prix($l['prix']) ?></td>
+                <td><?= (int) $l['stock'] ?></td>
+                <td>
+                    <input type="number" min="0" max="<?= (int) $l['stock'] ?>"
+                           value="<?= (int) $l['id_produit'] === $choisi ? 1 : 0 ?>"
+                           name="quantite[<?= (int) $l['id_produit'] ?>]">
+                </td>
+            </tr>
+        <?php endforeach; ?>
+    </table>
 
-            <table>
-                <tr><th>Livre</th><th>Auteur</th><th>Prix</th><th>Stock</th><th>Quantité</th></tr>
-                <?php foreach ($produits as $p): ?>
-                    <tr>
-                        <td><?= htmlspecialchars($p['titre']) ?></td>
-                        <td><?= htmlspecialchars($p['auteur']) ?></td>
-                        <td><?= number_format((float) $p['prix'], 2, ',', ' ') ?> €</td>
-                        <td><?= (int) $p['stock'] ?></td>
-                        <td>
-                            <input type="number" min="0" max="<?= (int) $p['stock'] ?>" value="0"
-                                   name="quantite[<?= (int) $p['id_produit'] ?>]">
-                        </td>
-                    </tr>
-                <?php endforeach; ?>
-            </table>
-
-            <button type="submit">Valider la commande</button>
-        </form>
-    <?php endif; ?>
-</body>
-</html>
+    <button type="submit" class="bouton">Valider la commande</button>
+</form>
+<?php pied(); ?>

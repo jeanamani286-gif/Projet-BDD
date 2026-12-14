@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/db.php';
+require __DIR__ . '/layout.php';
 
 session_start();
 exigerAdmin();
@@ -34,6 +35,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $erreur = 'Le prix doit être un nombre positif.';
     } elseif ($stock === false || $stock < 0) {
         $erreur = 'Le stock doit être un entier positif ou nul.';
+    } elseif ($image !== '' && (!str_starts_with($image, 'https://') || mb_strlen($image) > 255)) {
+        $erreur = 'La couverture doit être une adresse commençant par https://';
     } else {
         try {
             appeler($pdo, 'CALL ajouterProduit(?, ?, ?, ?, ?, ?, ?, ?, ?, @id_produit)', [
@@ -56,43 +59,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
+
+entete('Ajouter un produit', 'admin_produit');
 ?>
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-    <meta charset="utf-8">
-    <title>Ajouter un produit</title>
-</head>
-<body>
-    <h1>Ajouter un produit</h1>
+<h1>Ajouter un produit</h1>
 
-    <?php if ($message): ?>
-        <p><?= htmlspecialchars($message) ?></p>
-    <?php endif; ?>
+<?php if ($message): ?>
+    <p class="message"><?= htmlspecialchars($message) ?></p>
+<?php endif; ?>
 
-    <?php if ($erreur): ?>
-        <p><?= htmlspecialchars($erreur) ?></p>
-    <?php endif; ?>
+<?php if ($erreur): ?>
+    <p class="erreur"><?= htmlspecialchars($erreur) ?></p>
+<?php endif; ?>
 
-    <form method="post" action="admin_produit.php">
-        <?= champCsrf() ?>
-        <label>
-            Catégorie :
-            <select name="id_categorie" required>
-                <?php foreach ($categories as $cat): ?>
-                    <option value="<?= (int) $cat['id_categorie'] ?>"><?= htmlspecialchars($cat['nom']) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </label>
-        <label>ISBN (13 chiffres) : <input type="text" name="isbn" maxlength="13" required></label>
-        <label>Titre : <input type="text" name="titre" maxlength="255" required></label>
-        <label>Auteur : <input type="text" name="auteur" maxlength="150" required></label>
-        <label>Éditeur : <input type="text" name="editeur" maxlength="150"></label>
-        <label>Description : <textarea name="description"></textarea></label>
-        <label>Prix (€) : <input type="text" name="prix" required></label>
-        <label>Stock : <input type="number" name="stock" min="0" value="0" required></label>
-        <label>Image (nom du fichier) : <input type="text" name="image" maxlength="255"></label>
-        <button type="submit">Ajouter le produit</button>
-    </form>
-</body>
-</html>
+<form method="post" action="admin_produit.php" class="carte">
+    <?= champCsrf() ?>
+    <label>
+        Catégorie
+        <select name="id_categorie" required>
+            <?php foreach ($categories as $cat): ?>
+                <option value="<?= (int) $cat['id_categorie'] ?>"><?= htmlspecialchars($cat['nom']) ?></option>
+            <?php endforeach; ?>
+        </select>
+    </label>
+    <label>ISBN (13 chiffres) <input type="text" name="isbn" maxlength="13" required></label>
+    <label>Titre <input type="text" name="titre" maxlength="255" required></label>
+    <label>Auteur <input type="text" name="auteur" maxlength="150" required></label>
+    <label>Éditeur <input type="text" name="editeur" maxlength="150"></label>
+    <label>Description <textarea name="description" rows="4"></textarea></label>
+    <label>Prix (€) <input type="text" name="prix" required></label>
+    <label>Stock <input type="number" name="stock" min="0" value="0" required></label>
+    <label>Adresse de la couverture (https://...) <input type="url" name="image" maxlength="255" pattern="https://.*"></label>
+    <button type="submit" class="bouton">Ajouter le produit</button>
+</form>
+<?php pied(); ?>

@@ -49,6 +49,31 @@ function exigerAdmin(): void
     }
 }
 
+function rediriger(string $url): void
+{
+    header('Location: ' . $url);
+    exit;
+}
+
+function pageAccueil(): string
+{
+    if (!isset($_SESSION['id_utilisateur'])) {
+        return 'connexion.php';
+    }
+
+    return ($_SESSION['role'] ?? '') === 'admin' ? 'admin_accueil.php' : 'catalogue.php';
+}
+
+function exigerClient(): void
+{
+    if (!isset($_SESSION['id_utilisateur'])) {
+        rediriger('connexion.php');
+    }
+    if (($_SESSION['role'] ?? '') !== 'client') {
+        rediriger('admin_accueil.php');
+    }
+}
+
 function jetonCsrf(): string
 {
     if (!isset($_SESSION['csrf'])) {

@@ -199,6 +199,35 @@ verifier('role_client peut exécuter passerCommande',
                         WHERE Db = 'gestion_commandes' AND Routine_name = 'passercommande'
                           AND User = 'role_client'") === 1);
 
+appeler($pdo, 'CALL creerCompteAdmin(?, ?, ?, ?, ?, ?, ?, @id_admin)', [
+    'Test', 'Admin', 'test-admin-cree@example.invalid', password_hash('secret123', PASSWORD_DEFAULT), null, null, 'admin',
+]);
+$idAdminCree = (int) valeur($pdo, 'SELECT @id_admin');
+verifier('creerCompteAdmin crée un compte avec le rôle admin',
+    valeur($pdo, "SELECT role FROM utilisateurs WHERE id_utilisateur = $idAdminCree") === 'admin');
+
+verifier('creerCompteAdmin refuse un rôle inconnu',
+    echoue(fn () => appeler($pdo, 'CALL creerCompteAdmin(?, ?, ?, ?, ?, ?, ?, @x)', [
+        'Test', 'Role', 'test-role-inconnu@example.invalid', 'hash', null, null, 'superadmin',
+    ])));
+
+$jetonTest = hash('sha256', 'jeton-de-test');
+appeler($pdo, 'CALL demanderReinitialisation(?, ?, @trouve)', ['test-client@example.invalid', $jetonTest]);
+verifier('demanderReinitialisation enregistre un jeton pour un compte existant',
+    (int) valeur($pdo, 'SELECT @trouve') === 1);
+
+appeler($pdo, 'CALL reinitialiserMotDePasse(?, ?)', [$jetonTest, password_hash('nouveau123', PASSWORD_DEFAULT)]);
+verifier('reinitialiserMotDePasse change le mot de passe',
+    password_verify('nouveau123', valeur($pdo, "SELECT mot_de_passe FROM utilisateurs WHERE id_utilisateur = $idClient")));
+
+verifier('un jeton ne sert qu\'une fois',
+    echoue(fn () => appeler($pdo, 'CALL reinitialiserMotDePasse(?, ?)', [$jetonTest, 'hash'])));
+
+appeler($pdo, 'CALL demanderReinitialisation(?, ?, @trouve)', ['test-client@example.invalid', $jetonTest]);
+$pdo->exec("UPDATE reinitialisations SET expire_le = NOW() - INTERVAL 1 MINUTE WHERE jeton_hash = '$jetonTest'");
+verifier('un jeton expiré est refusé',
+    echoue(fn () => appeler($pdo, 'CALL reinitialiserMotDePasse(?, ?)', [$jetonTest, 'hash'])));
+
 $dossier = valeur($pdo, "SELECT @@secure_file_priv");
 if ($dossier === null || $dossier === '') {
     echo "[SKIP]   export CSV : secure_file_priv n'autorise pas l'écriture\n";
