@@ -858,16 +858,24 @@ BEGIN
     COMMIT;
 END$$
 
--- Libère les paniers plus vieux que 2 heures (le déclencheur remet le stock)
+-- Libère les paniers plus vieux que 1 minute sans paiement (le déclencheur remet le stock)
 CREATE PROCEDURE nettoyerPaniersExpires()
 BEGIN
-    DELETE FROM panier WHERE date_ajout < NOW() - INTERVAL 2 HOUR;
+    DELETE FROM panier WHERE date_ajout < NOW() - INTERVAL 1 MINUTE;
 END$$
 
--- Exécute le nettoyage toutes les 5 minutes
+-- Exécute le nettoyage chaque minute
 CREATE EVENT evt_nettoyer_paniers
-ON SCHEDULE EVERY 5 MINUTE
+ON SCHEDULE EVERY 1 MINUTE
 DO CALL nettoyerPaniersExpires()$$
+
+-- Démonstration uniquement : fait vieillir le panier d'un livre de 3 heures
+-- pour pouvoir montrer l'expiration sans attendre.
+CREATE PROCEDURE vieillirPanierDemo(IN p_id_utilisateur INT UNSIGNED, IN p_id_produit INT UNSIGNED)
+BEGIN
+    UPDATE panier SET date_ajout = NOW() - INTERVAL 3 HOUR
+     WHERE id_utilisateur = p_id_utilisateur AND id_produit = p_id_produit;
+END$$
 
 -- Liste les commandes d'un client, avec sa livraison si elle existe
 CREATE PROCEDURE mesCommandes(IN p_id_utilisateur INT UNSIGNED)
@@ -1148,8 +1156,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.paiements TO role_admi
 GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.livraisons TO role_admin;
 
 -- L'admin ne doit pas effacer l'historique du stock : pas de DELETE
-GRANT SELECT, INSERT, UPDATE ON gestion_commandes.mouvements_stock TO role_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gestion_commandes.mouvements_stock TO role_admin;
+-- Puis on lui retire DELETE : l'historique du stock ne peut pas être effacé
+REVOKE DELETE ON gestion_commandes.mouvements_stock FROM role_admin;
 GRANT SELECT ON gestion_commandes.historique_prix TO role_admin;
+GRANT SELECT ON gestion_commandes.panier TO role_admin;
 GRANT SELECT ON gestion_commandes.historique_statuts TO role_admin;
 
 -- Toutes les procédures et la fonction

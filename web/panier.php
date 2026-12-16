@@ -17,7 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (isset($_POST['ajouter'])) {
             $id = filter_var($_POST['id_produit'] ?? null, FILTER_VALIDATE_INT);
             appeler($pdo, 'CALL ajouterAuPanier(?, ?, 1)', [$idUtilisateur, $id]);
-            flash('message', 'Livre ajouté au panier. Il sera libéré après 2 heures sans paiement.');
+            flash('message', 'Livre ajouté au panier. Il sera retiré dans 1 minute si le paiement n\'est pas validé.');
         } elseif (isset($_POST['retirer'])) {
             appeler($pdo, 'CALL retirerDuPanier(?, ?)', [$idUtilisateur, (int) $_POST['retirer']]);
             flash('message', 'Livre retiré du panier. Le stock a été remis à jour.');

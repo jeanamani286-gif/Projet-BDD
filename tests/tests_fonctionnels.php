@@ -298,9 +298,9 @@ verifier('ajouter plus que le stock disponible est refusé',
     echoue(fn () => appeler($pdo, 'CALL ajouterAuPanier(?, ?, ?)', [$idClient, $idProduit, 99])));
 
 appeler($pdo, 'CALL ajouterAuPanier(?, ?, ?)', [$idClient, $idProduit, 2]);
-$pdo->exec("UPDATE panier SET date_ajout = NOW() - INTERVAL 3 HOUR WHERE id_utilisateur = $idClient");
+$pdo->exec("UPDATE panier SET date_ajout = NOW() - INTERVAL 2 MINUTE WHERE id_utilisateur = $idClient");
 appeler($pdo, 'CALL nettoyerPaniersExpires()');
-verifier('un panier de plus de 2 heures est libéré et le stock revient',
+verifier('un panier de plus de 1 minute est libéré et le stock revient',
     (int) valeur($pdo, "SELECT COUNT(*) FROM panier WHERE id_utilisateur = $idClient") === 0
     && (int) valeur($pdo, "SELECT stock FROM produits WHERE id_produit = $idProduit") === 5);
 

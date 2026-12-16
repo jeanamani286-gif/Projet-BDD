@@ -52,7 +52,7 @@ function iconeCategorie(string $categorie): string
     return icone($icones[$categorie] ?? 'livre');
 }
 
-const AFFICHER_IMAGES = True;
+const AFFICHER_IMAGES = true;
 
 function couverture(?string $image, string $titre): string
 {

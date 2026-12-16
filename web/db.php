@@ -33,14 +33,6 @@ function messageErreur(PDOException $e, string $parDefaut): string
     return $e->errorInfo[2] ?? $parDefaut;
 }
 
-function exigerConnexion(): void
-{
-    if (!isset($_SESSION['id_utilisateur'])) {
-        header('Location: connexion.php');
-        exit;
-    }
-}
-
 function exigerAdmin(): void
 {
     if (!isset($_SESSION['id_utilisateur']) || ($_SESSION['role'] ?? '') !== 'admin') {
@@ -85,13 +77,6 @@ function flash(string $cle, ?string $valeur = null): ?string
     unset($_SESSION['flash'][$cle]);
 
     return $lu;
-}
-
-function catalogueActif(PDO $pdo): array
-{
-    $lignes = $pdo->query('SELECT id_produit, titre, auteur, prix, stock, image FROM v_catalogue')->fetchAll();
-
-    return array_column($lignes, null, 'id_produit');
 }
 
 function panierDetails(PDO $pdo): array
